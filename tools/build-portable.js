@@ -92,7 +92,7 @@ for (const d of ['tools', 'dist', 'data']) tryRm(path.join(staged, 'resources', 
 for (const dep of Object.keys(pkg.dependencies || {})) {
   if (!fs.existsSync(path.join(staged, 'resources', 'app', 'node_modules', dep, 'package.json'))) throw new Error('dependency missing from the build: ' + dep);
 }
-for (const f of ['README.md', 'CHANGELOG.md']) if (fs.existsSync(path.join(PROJ, f))) fs.copyFileSync(path.join(PROJ, f), path.join(staged, f));
+for (const f of ['README.md', 'CHANGELOG.md', 'LICENSE']) if (fs.existsSync(path.join(PROJ, f))) fs.copyFileSync(path.join(PROJ, f), path.join(staged, f));
 if (fs.existsSync(path.join(PROJ, 'docs'))) fs.cpSync(path.join(PROJ, 'docs'), path.join(staged, 'docs'), { recursive: true });
 
 // 3. zip of the clean staged folder (Windows tar = bsdtar, writes zip with -a)

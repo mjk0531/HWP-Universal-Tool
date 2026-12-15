@@ -105,6 +105,14 @@ npm run build        # dist\HWPX2PDF-<버전>-win-x64-portable 폴더 + zip
 - `src/renderer/` — 화면 (Pretendard Variable 내장)
 - 아이콘: `python tools/make-icon.py <Pretendard-Bold.ttf>`
 
+## 라이선스
+
+Copyright (C) 2026 mjk0531
+
+GNU Affero General Public License v3.0 이상(AGPL-3.0-or-later)으로 배포함. 원문은 [LICENSE](LICENSE) 참고.
+PDF 압축에 AGPL 라이선스인 MuPDF를 함께 배포하므로 이 프로그램도 같은 조건을 따름. 고쳐서 배포하거나 서비스로 제공할
+때는 고친 소스도 같은 라이선스로 공개해야 함.
+
 ## 사용한 오픈소스
 
 | 구성 요소 | 라이선스 | 용도 |
