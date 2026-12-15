@@ -1,13 +1,13 @@
-// Portable build of HWPX2PDF: a folder that runs in place (no installer, nothing written outside it) + a zip.
+// Portable build of HWP Universal Tool: a folder that runs in place (no installer, nothing written outside it) + a zip.
 //   node tools/build-portable.js [--no-zip] [--out <folder>] [--build <scratch folder>]      (npm run build)
-// Output: <project>/dist/HWPX2PDF-<version>-win-x64-portable/  and  ...-portable.zip
-//   HWPX2PDF.exe     the program
+// Output: <project>/dist/HWPUniversalTool-<version>-win-x64-portable/  and  ...-portable.zip
+//   HWPUniversalTool.exe   the program
 //   README.md        manual
 //   data/            settings + Electron profile, created on first run (never AppData)
 // The data folder of an existing build survives a rebuild; a new version takes over the data folder of the
-// newest older build in the output folder and replaces the older builds.
-// Intermediate files and tool caches go to the scratch folder (D:\Temp\hwpx2pdf_build when D:\Temp exists,
-// else C:\Temp\hwpx2pdf_build), never to %APPDATA% / %LOCALAPPDATA% / %TEMP%.
+// newest older build in the output folder (also an HWPX2PDF-* build of 1.x, the old name) and replaces the older builds.
+// Intermediate files and tool caches go to the scratch folder (D:\Temp\hwput_build when D:\Temp exists,
+// else C:\Temp\hwput_build), never to %APPDATA% / %LOCALAPPDATA% / %TEMP%.
 'use strict';
 const { execFileSync } = require('child_process');
 const fs = require('fs');
@@ -18,9 +18,9 @@ const pkg = require(path.join(PROJ, 'package.json'));
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
 const SCRATCH = fs.existsSync('D:\\Temp') ? 'D:\\Temp' : 'C:\\Temp';
-const BUILD = opt('--build', process.env.HWPX2PDF_BUILD_DIR || path.join(SCRATCH, 'hwpx2pdf_build'));
+const BUILD = opt('--build', process.env.HWPUT_BUILD_DIR || path.join(SCRATCH, 'hwput_build'));
 const OUT = opt('--out', path.join(PROJ, 'dist'));
-const NAME = `HWPX2PDF-${pkg.version}-win-x64-portable`;
+const NAME = `HWPUniversalTool-${pkg.version}-win-x64-portable`;
 const CACHE = path.join(SCRATCH, 'build-cache');
 
 const env = Object.assign({}, process.env, {
@@ -107,7 +107,7 @@ if (!args.includes('--no-zip')) {
 }
 
 // 4. dist/<NAME>: a user's data folder survives; a new version takes over the newest older build's data
-const older = fs.readdirSync(OUT).filter((d) => /^HWPX2PDF-.+-win-x64-portable$/.test(d) && d !== NAME && fs.statSync(path.join(OUT, d)).isDirectory())
+const older = fs.readdirSync(OUT).filter((d) => /^(HWPUniversalTool|HWPX2PDF)-.+-win-x64-portable$/.test(d) && d !== NAME && fs.statSync(path.join(OUT, d)).isDirectory())
   .map((d) => path.join(OUT, d));
 if (!fs.existsSync(path.join(target, 'data', 'settings.json'))) {
   const from = older.filter((d) => fs.existsSync(path.join(d, 'data', 'settings.json')))

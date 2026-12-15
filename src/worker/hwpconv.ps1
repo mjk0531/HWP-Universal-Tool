@@ -1,12 +1,16 @@
 param(
     [Parameter(Mandatory = $true)][string]$JobFile,   # UTF-8 JSON: [{ "id": "...", "src": "C:\...\a.hwpx", "dst": "D:\...\a.pdf" }, ...]
     [Parameter(Mandatory = $true)][string]$WorkDir,   # folder inside the real %TEMP% (see below)
-    [string]$Method = 'printer'                       # printer = print to the "Hancom PDF" printer, saveas = Hangul "Save as PDF"
+    [string]$Target = 'pdf',                          # pdf | hwp | hwpx: the format every file of the list is converted to
+    [string]$Method = 'printer'                       # PDF only: printer = print to the "Hancom PDF" printer, saveas = Hangul "Save as PDF"
 )
-# HWPX2PDF worker: converts hwpx/hwp files to PDF with Hancom Office Hangul over COM (HWPFrame.HwpObject).
+# HWP Universal Tool worker: converts hwpx/hwp files with Hancom Office Hangul over COM (HWPFrame.HwpObject):
+#   to PDF (see below), or to HWP / HWPX with Hangul's own SaveAs, the same as "save as" in Hangul.
 # One Hangul instance converts the whole list; progress goes to stdout as JSON lines:
 #   {"ev":"hwp","pid":"1234"}  {"ev":"start","id":..}  {"ev":"done","id":..,"pages":n,"bytes":n,"ms":n}
-#   {"ev":"fail","id":..,"code":"read|open|print|nopdf|dst|copy|error","msg":".."}
+#     HWP/HWPX also give "pages2" and "same": the saved file opened again, its page count and whether its text equals
+#     the source's text exactly
+#   {"ev":"fail","id":..,"code":"read|open|print|nopdf|save|verify|dst|copy|error","msg":".."}
 #   {"ev":"stuck","id":..,"msg":"..","fg":{pid,name,title},"seen":[..],"now":{..}}   the Hancom PDF converter wrote
 #     nothing: this file is NOT finished, the worker ends; fg = the window in front when the converter was found gone,
 #     seen = every window (one per process) that was in front while printing, now = the one in front when reporting
@@ -16,7 +20,11 @@ param(
 # Why the detours:
 # - The hidden Hangul instance shows no security prompt only for files inside %TEMP%. For other folders (OneDrive)
 #   it pops "access to this file" in the invisible window and hangs forever. So each source is copied into WorkDir
-#   under an ASCII name, converted there, and the PDF is copied to its destination by this script, not by Hangul.
+#   under an ASCII name, converted there, and the result is copied to its destination by this script, not by Hangul.
+# - HWP / HWPX: SaveAs(<WorkDir file>, 'HWP' | 'HWPX', ''). A saved HWP stays locked by Hangul (share mode: no other
+#   reader) while it is the open document, so the document is closed before the file is checked and copied. The
+#   saved file is then opened again: it must open, and its page count and text are compared with the source
+#   (2026-12-15, 8 real documents up to 205 pages: pages and text identical both ways and after a round trip).
 # - "printer": HAction Print to the "Hancom PDF" printer with PrintToFile=1 + FileName. Hangul passes FileName to the
 #   Hancom PDF converter (HNCE2PPRCONVP.exe, started by the printer driver), which writes the PDF there without a save
 #   dialog (producer "Hancom PDF"), draws landscape pages completely (table cells, seal images) and leaves memo
@@ -186,6 +194,23 @@ function Test-PdfFile([string]$path) {
     } finally { $fs.Close() }
 }
 
+function Test-DocFile([string]$path, [string]$fmt) {
+    # hwp = OLE compound file; hwpx = zip whose first entry is "mimetype" holding application/hwp+zip
+    $fs = [System.IO.File]::OpenRead($path)
+    try {
+        if ($fs.Length -lt 512) { return $false }
+        $head = New-Object byte[] 128
+        $n = $fs.Read($head, 0, 128)
+        if ($fmt -eq 'hwp') {
+            $sig = [byte[]](0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1)
+            for ($k = 0; $k -lt 8; $k++) { if ($head[$k] -ne $sig[$k]) { return $false } }
+            return $true
+        }
+        $s = [System.Text.Encoding]::ASCII.GetString($head, 0, $n)
+        return ($s.StartsWith('PK') -and $s.Contains('mimetype') -and $s.Contains('application/hwp+zip'))
+    } finally { $fs.Close() }
+}
+
 function Remove-OurPrintJobs([string]$docName) {
     # jobs of this run that the converter did not take (it deletes the ones it converts)
     try {
@@ -200,10 +225,15 @@ function Get-TmFiles {
     return @(Get-ChildItem -LiteralPath $env:TEMP -Filter '$tm*.tmp' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 }
 
-if ($Method -ne 'saveas') { Initialize-Fg }   # after the function definitions: a script runs top to bottom
+$Target = $Target.ToLowerInvariant()
+if (@('pdf', 'hwp', 'hwpx') -notcontains $Target) { Emit ([ordered]@{ ev = 'fatal'; code = 'target'; msg = "unknown target $Target" }); $Target = '' }
+$toPdf = ($Target -eq 'pdf')
+$usePrinter = ($toPdf -and $Method -ne 'saveas')
+if ($usePrinter) { Initialize-Fg }   # after the function definitions: a script runs top to bottom
 $i = 0
 $stopped = $false
 foreach ($job in $jobs) {
+    if (-not $Target) { break }
     if (Test-Path -LiteralPath $stopFile) { $stopped = $true; break }
     $i++
     $id = [string]$job.id
@@ -212,12 +242,13 @@ foreach ($job in $jobs) {
     Emit ([ordered]@{ ev = 'start'; id = $id })
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $ext = [System.IO.Path]::GetExtension($src).ToLowerInvariant()
-    $docName = "hwpx2pdf_{0}{1}" -f $i, $ext          # also the job name in the printer queue
+    $docName = "hwput_{0}{1}" -f $i, $ext             # also the job name in the printer queue
     $tmpIn = Join-Path $WorkDir $docName
-    $tmpOut = Join-Path $WorkDir ("hwpx2pdf_{0}.pdf" -f $i)
+    $tmpOut = Join-Path $WorkDir ("hwput_{0}_out.{1}" -f $i, $Target)
     $code = 'error'
     $isStuck = $false
     $tmBefore = @()
+    $extra = $null
     try {
         $code = 'read'
         Copy-Item -LiteralPath $src -Destination $tmpIn -Force
@@ -229,27 +260,42 @@ foreach ($job in $jobs) {
         if (-not $opened) { throw 'Hangul could not open the file' }
         $pages = [int]$hwp.PageCount
 
-        $code = 'print'
-        if ($Method -eq 'saveas') {
-            $tmBefore = Get-TmFiles
-            if (-not $hwp.SaveAs($tmpOut, 'PDF', '')) { throw 'SaveAs PDF returned false' }
+        if (-not $toPdf) {
+            # HWP / HWPX: Hangul's own "save as"; then the saved file is opened again and compared with the source
+            $fmtOut = $Target.ToUpperInvariant()
+            $text = [string]$hwp.GetTextFile('UNICODE', '')
+            $code = 'save'
+            if (-not $hwp.SaveAs($tmpOut, $fmtOut, '')) { throw "SaveAs $fmtOut returned false" }
+            [void]$hwp.Clear(1)                       # a saved HWP is locked while it is the open document
+            $code = 'verify'
+            if (-not (Test-Path -LiteralPath $tmpOut)) { throw 'no file was written' }
+            if (-not (Test-DocFile $tmpOut $Target)) { throw "the written file is not a $fmtOut document" }
+            if (-not $hwp.Open($tmpOut, $fmtOut, 'forceopen:true')) { throw 'Hangul cannot open the saved file' }
+            $extra = [ordered]@{ pages2 = [int]$hwp.PageCount; same = ($text -ceq [string]$hwp.GetTextFile('UNICODE', '')) }
+            [void]$hwp.Clear(1)
         } else {
-            $ps = $hwp.HParameterSet.HPrint
-            [void]$hwp.HAction.GetDefault('Print', $ps.HSet)
-            $ps.PrinterName = $PdfPrinter
-            $ps.PrintToFile = 1
-            $ps.FileName = $tmpOut
-            $ps.NumCopy = 1
-            $ps.Range = 0              # whole document
-            try { $ps.UsingPagenum = 0 } catch {}
-            if (-not $hwp.HAction.Execute('Print', $ps.HSet)) { throw 'Print to Hancom PDF returned false' }
-        }
+            $code = 'print'
+            if (-not $usePrinter) {
+                $tmBefore = Get-TmFiles
+                if (-not $hwp.SaveAs($tmpOut, 'PDF', '')) { throw 'SaveAs PDF returned false' }
+            } else {
+                $ps = $hwp.HParameterSet.HPrint
+                [void]$hwp.HAction.GetDefault('Print', $ps.HSet)
+                $ps.PrinterName = $PdfPrinter
+                $ps.PrintToFile = 1
+                $ps.FileName = $tmpOut
+                $ps.NumCopy = 1
+                $ps.Range = 0              # whole document
+                try { $ps.UsingPagenum = 0 } catch {}
+                if (-not $hwp.HAction.Execute('Print', $ps.HSet)) { throw 'Print to Hancom PDF returned false' }
+            }
 
-        $code = 'nopdf'
-        $w = Wait-Pdf $tmpOut 600 ($Method -ne 'saveas')
-        if ($w -eq 'stuck') { $isStuck = $true; throw 'the Hancom PDF converter ended without writing the PDF' }
-        if ($w -ne 'ok') { throw 'no PDF was written' }
-        if (-not (Test-PdfFile $tmpOut)) { throw 'the written file is not a complete PDF' }
+            $code = 'nopdf'
+            $w = Wait-Pdf $tmpOut 600 $usePrinter
+            if ($w -eq 'stuck') { $isStuck = $true; throw 'the Hancom PDF converter ended without writing the PDF' }
+            if ($w -ne 'ok') { throw 'no PDF was written' }
+            if (-not (Test-PdfFile $tmpOut)) { throw 'the written file is not a complete PDF' }
+        }
 
         $code = 'dst'
         $dir = [System.IO.Path]::GetDirectoryName($dst)
@@ -257,7 +303,9 @@ foreach ($job in $jobs) {
         $code = 'copy'
         [System.IO.File]::Copy($tmpOut, $dst, $true)
         $bytes = (Get-Item -LiteralPath $dst).Length
-        Emit ([ordered]@{ ev = 'done'; id = $id; pages = $pages; bytes = $bytes; ms = [int]$sw.ElapsedMilliseconds })
+        $done = [ordered]@{ ev = 'done'; id = $id; pages = $pages; bytes = $bytes; ms = [int]$sw.ElapsedMilliseconds }
+        if ($extra) { foreach ($k in $extra.Keys) { $done[$k] = $extra[$k] } }
+        Emit $done
     } catch {
         if ($isStuck) {
             $fgQuit = if ($script:fgAtQuit) { $script:fgAtQuit } else { Get-ForegroundInfo }
@@ -268,9 +316,9 @@ foreach ($job in $jobs) {
         }
     }
     try { [void]$hwp.Clear(1) } catch {}
-    if ($Method -eq 'saveas') {
+    if ($toPdf -and -not $usePrinter) {
         foreach ($t in (Get-TmFiles)) { if ($tmBefore -notcontains $t) { try { Remove-Item -LiteralPath $t -Force } catch {} } }
-    } else {
+    } elseif ($usePrinter) {
         Remove-OurPrintJobs $docName
     }
     foreach ($p in @($tmpIn, $tmpOut)) { try { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force } } catch {} }

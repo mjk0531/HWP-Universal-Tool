@@ -1,10 +1,11 @@
 // End-to-end test: launches the app (dev Electron or a packaged exe) with a debugging port and a throwaway data
 // folder, drops a folder of sample hwpx files on the window, converts them for real through Hangul and checks the
-// PDFs, then the "same name" policies, stop, the SaveAs method and a broken file. Saves screenshots.
-//   node tools/ui-test.js --src <folder with 4+ .hwpx samples> [--exe "dist/.../HWPX2PDF.exe"] [--out C:/Temp/hwpx2pdf_ui]
+// PDFs, then the "same name" policies, stop, the SaveAs method and a broken file, then hwpx -> hwp -> hwpx with
+// Hangul's "save as" (results opened again, sources never overwritten). Saves screenshots.
+//   node tools/ui-test.js --src <folder with 4+ .hwpx samples> [--exe "dist/.../HWPUniversalTool.exe"] [--out C:/Temp/hwput_ui]
 // Samples are not in the repo (real documents); files named like 근태기록부/인건비 are used as the landscape cases.
 // Everything it writes goes under --out (outside %TEMP%, like a user's own folders).
-// With the Hancom PDF printer broken (see README), set HWPX2PDF_STUCK_CHOICE=saveas to answer the app's question.
+// With the Hancom PDF printer broken (see README), set HWPUT_STUCK_CHOICE=saveas to answer the app's question.
 'use strict';
 const { spawn } = require('child_process');
 const fs = require('fs');
@@ -13,9 +14,9 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
-const OUT = path.resolve(opt('--out', fs.existsSync('D:\\Temp') ? 'D:/Temp/hwpx2pdf_ui' : 'C:/Temp/hwpx2pdf_ui'));
+const OUT = path.resolve(opt('--out', fs.existsSync('D:\\Temp') ? 'D:/Temp/hwput_ui' : 'C:/Temp/hwput_ui'));
 const EXE = opt('--exe', null);
-const SRC = opt('--src', process.env.HWPX2PDF_SAMPLES || '');
+const SRC = opt('--src', process.env.HWPUT_SAMPLES || '');
 const PORT = 9353;
 const SHOTS = path.join(OUT, 'shots' + (EXE ? '-exe' : ''));
 const DATA = path.join(OUT, 'data' + (EXE ? '-exe' : ''));
@@ -52,13 +53,19 @@ async function shot(name) {
   log('shot', name);
 }
 const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('no ' + ${JSON.stringify(sel)}); e.click(); return true; })()`);
-const H = 'window.__hwpx2pdf';
+const H = 'window.__hwput';
 const items = () => ev(`${H}.items()`);
 const results = {};
 const check = (name, ok, detail) => {
   results[name] = { ok: !!ok, detail };
   log(ok ? 'PASS' : 'FAIL', name, detail !== undefined ? JSON.stringify(detail).slice(0, 400) : '');
 };
+const headOf = (p, n) => { try { const fd = fs.openSync(p, 'r'); const b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, 0); fs.closeSync(fd); return b; } catch (e) { return Buffer.alloc(0); } };
+const isHwp = (p) => headOf(p, 8).toString('hex') === 'd0cf11e0a1b11ae1';                       // OLE compound file
+const isHwpx = (p) => { const h = headOf(p, 128).toString('latin1'); return h.startsWith('PK') && h.includes('application/hwp+zip'); };
+const sha1 = (p) => require('crypto').createHash('sha1').update(fs.readFileSync(p)).digest('hex');
+// Hangul's own temp files in %TEMP% ($tm*.tmp from "save as", ~DF*.TMP): a run must not leave new ones behind
+const tempLeftovers = () => fs.readdirSync(process.env.TEMP).filter((n) => /^\$tm.*\.tmp$|^~DF.*\.tmp$/i.test(n));
 const isPdf = (p) => {
   try { const b = fs.readFileSync(p); return b.slice(0, 5).toString() === '%PDF-' && b.slice(-2048).toString('latin1').includes('%%EOF'); } catch (e) { return false; }
 };
@@ -95,7 +102,7 @@ async function main() {
     method: 'printer', outMode: 'folder', outDir: PDFOUT, keepTree: true, conflict: 'rename', recursive: true,
     openWhenDone: false, timeoutSec: 120, bounds: { width: 1280, height: 800 },
   }, null, 2));
-  const env = Object.assign({}, process.env, { HWPX2PDF_DATA: DATA });
+  const env = Object.assign({}, process.env, { HWPUT_DATA: DATA });
   const app = EXE
     ? spawn(EXE, [`--remote-debugging-port=${PORT}`], { env, stdio: 'ignore' })
     : spawn(path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe'), ['.', `--remote-debugging-port=${PORT}`], { cwd: ROOT, env, stdio: 'ignore' });
@@ -117,7 +124,7 @@ async function main() {
   await send('Page.enable', {});
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   try {
-    await waitFor(`window.__hwpx2pdf && ${H}.env() !== null`, 60, 'environment checked');
+    await waitFor(`window.__hwput && ${H}.env() !== null`, 60, 'environment checked');
     const envr = await ev(`${H}.env()`);
     check('env', envr.com && envr.printer, envr);
     results.font = await ev("getComputedStyle(document.body).fontFamily + ' / loaded=' + document.fonts.check('16px Pretendard')");
@@ -159,12 +166,12 @@ async function main() {
     check('no compression temp files left', tmpLeft.length === 0, tmpLeft);
     const bannerText = await ev("document.getElementById('status').textContent");
     check('status shows the saving', /압축으로 .+ 줄임/.test(bannerText), bannerText);
-    const workLeft = fs.readdirSync(process.env.TEMP).filter((n) => /^hwpx2pdf-/.test(n));
+    const workLeft = fs.readdirSync(process.env.TEMP).filter((n) => /^hwput-/.test(n));
     check('temp work folder removed', workLeft.length === 0, workLeft);
     const q = require('child_process').spawnSync('powershell', ['-NoProfile', '-Command',
-      "@(Get-PrintJob -PrinterName 'Hancom PDF' | Where-Object { $_.DocumentName -like 'hwpx2pdf_*' }).Count"], { encoding: 'utf8' });
+      "@(Get-PrintJob -PrinterName 'Hancom PDF' | Where-Object { $_.DocumentName -like 'hwput_*' }).Count"], { encoding: 'utf8' });
     check('no print jobs of ours left in the Hancom PDF queue', q.stdout.trim() === '0', q.stdout.trim());
-    // a broken Hancom PDF printer is detected and (HWPX2PDF_STUCK_CHOICE=saveas) the run goes on with SaveAs
+    // a broken Hancom PDF printer is detected and (HWPUT_STUCK_CHOICE=saveas) the run goes on with SaveAs
     results.printerRoute = (await ev("document.getElementById('log').textContent")).includes('방식으로 변환함')
       ? 'printer made no PDF -> SaveAs fallback' : 'Hancom PDF printer';
     await shot('03_done');
@@ -218,6 +225,68 @@ async function main() {
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
     await shot('07_dark');
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+
+    // ---- 8. hwpx -> HWP (Hangul "save as"): each result opened again and compared with its source
+    const HWPOUT = path.join(OUT, 'HWP 출력');
+    const HWPXOUT = path.join(OUT, 'HWPX 출력');
+    const tmBefore = tempLeftovers();
+    const hidden = (id) => `document.getElementById('${id}').classList.contains('hidden')`;
+    await click('#clearAll');
+    await click('input[name="target"][value="hwp"]');
+    check('PDF options hidden for HWP', await ev(`${hidden('pdfMethodCard')} && ${hidden('pdfCompressCard')} && ${hidden('envPrinter')}`));
+    await ev(`${H}.save({ outMode: 'folder', outDir: ${JSON.stringify(HWPOUT)}, conflict: 'rename' })`);
+    await ev(`${H}.add(${JSON.stringify([IN])}, true)`);
+    const startText = await ev("document.getElementById('start').textContent");
+    check('start button names the format', startText === `HWP로 변환 (${inputs.length}개)`, startText);
+    await runAndWait(600);
+    list = await items();
+    const hdone = list.filter((i) => i.status === 'done');
+    const hbad = list.find((i) => i.name === '깨진 파일.hwpx');
+    check('hwpx -> hwp: all good files', hdone.length === inputs.length - 1 && hbad && hbad.status === 'fail' && hbad.code === 'open',
+      list.map((i) => [i.name, i.status, i.code]));
+    check('hwp results are HWP documents in the output folder (subfolder kept)', hdone.every((i) => i.target === 'hwp' && i.dst.startsWith(HWPOUT)
+      && /\.hwp$/i.test(i.dst) && isHwp(i.dst)) && hdone.some((i) => i.dst.includes(path.join(HWPOUT, '하위 폴더'))), hdone.map((i) => path.relative(OUT, i.dst)));
+    check('hwp opened again: same pages and text', hdone.every((i) => i.same === true && i.pages2 === i.pages), hdone.map((i) => [i.name, i.pages, i.pages2, i.same]));
+    const pdfPages = new Map(done.map((i) => [i.name, i.pages]));
+    check('hwp page counts equal the PDF run', hdone.every((i) => pdfPages.get(i.name) === i.pages), hdone.map((i) => [i.name, pdfPages.get(i.name), i.pages]));
+    await shot('08_hwp_done');
+
+    // ---- 9. hwp -> HWPX beside the sources with "overwrite": a listed source is never a destination
+    const MIX = path.join(OUT, '같은 폴더');
+    fs.mkdirSync(MIX, { recursive: true });
+    const first = hdone[0];
+    const base = first.name.replace(/\.hwpx$/i, '');
+    fs.copyFileSync(first.dst, path.join(MIX, base + '.hwp'));
+    fs.copyFileSync(inputs.find((p) => path.basename(p) === first.name), path.join(MIX, base + '.hwpx'));
+    const keep = sha1(path.join(MIX, base + '.hwpx'));
+    await click('#clearAll');
+    await click('input[name="target"][value="hwpx"]');
+    await ev(`${H}.save({ outMode: 'same', conflict: 'overwrite' })`);
+    await ev(`${H}.add(${JSON.stringify([MIX])}, false)`);
+    await runAndWait(180);
+    list = await items();
+    const sk = list.find((i) => /\.hwpx$/i.test(i.name));
+    const cv = list.find((i) => /\.hwp$/i.test(i.name));
+    check('a file already in the format is skipped', sk && sk.status === 'skip' && sk.skipWhy === 'same', sk);
+    check('a listed source is never overwritten', cv && cv.status === 'done' && baseName(cv.dst) === `${base} (1).hwpx` && isHwpx(cv.dst)
+      && sha1(path.join(MIX, base + '.hwpx')) === keep, cv);
+
+    // ---- 10. all the HWP results -> HWPX into a folder
+    await click('#clearAll');
+    await ev(`${H}.save({ outMode: 'folder', outDir: ${JSON.stringify(HWPXOUT)}, conflict: 'rename' })`);
+    await ev(`${H}.add(${JSON.stringify([HWPOUT])}, true)`);
+    await runAndWait(600);
+    list = await items();
+    check('hwp -> hwpx: all converted, HWPX documents, same pages and text', list.length === hdone.length && list.every((i) => i.status === 'done'
+      && i.dst.startsWith(HWPXOUT) && isHwpx(i.dst) && i.same === true && i.pages2 === i.pages), list.map((i) => [i.name, i.status, i.pages, i.pages2, i.same]));
+    await shot('09_hwpx_done');
+    await click('input[name="target"][value="pdf"]');
+    list = await items();
+    check('switching the format puts finished files back to waiting', list.every((i) => i.status === 'wait'), list.map((i) => i.status));
+    check('PDF options shown again', await ev(`!${hidden('pdfMethodCard')} && !${hidden('pdfCompressCard')}`));
+    const tmNew = tempLeftovers().filter((n) => !tmBefore.includes(n));
+    check('no Hangul temp files left in %TEMP%', tmNew.length === 0, tmNew);
+    check('temp work folders removed', fs.readdirSync(process.env.TEMP).filter((n) => /^hwput-/.test(n)).length === 0);
   } finally {
     try {
       const logText = await ev("document.getElementById('log').textContent");

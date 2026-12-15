@@ -1,4 +1,4 @@
-"""Draw the HWPX2PDF icon: build/icon.png (512) and build/icon.ico (16-256).
+"""Draw the HWP Universal Tool icon: build/icon.png (512) and build/icon.ico (16-256).
 python tools/make-icon.py [path to a bold TTF, e.g. Pretendard-Bold.ttf]"""
 import os
 import sys
@@ -21,12 +21,13 @@ d.polygon([(x1 - fold, y0), (x1 - fold, y0 + fold), (x1, y0 + fold)], fill=(191,
 for i, w in enumerate((330, 380, 300)):
     yy = 330 + i * 70
     d.rounded_rectangle((x0 + 70, yy, x0 + 70 + w, yy + 26), radius=13, fill=(203, 213, 230, 255))
-# PDF label band
-d.rounded_rectangle((x0 - 60, 560, x1 + 60, 760), radius=48, fill=(220, 38, 38, 255))
+# HWP label band
+d.rounded_rectangle((x0 - 60, 560, x1 + 60, 760), radius=48, fill=(13, 148, 136, 255))
 font = ImageFont.truetype(FONT, 150) if FONT and os.path.exists(FONT) else ImageFont.load_default()
-tb = d.textbbox((0, 0), 'PDF', font=font)
+LABEL = 'HWP'
+tb = d.textbbox((0, 0), LABEL, font=font)
 tw, th = tb[2] - tb[0], tb[3] - tb[1]
-d.text(((S - tw) / 2 - tb[0], 660 - th / 2 - tb[1]), 'PDF', font=font, fill=(255, 255, 255, 255))
+d.text(((S - tw) / 2 - tb[0], 660 - th / 2 - tb[1]), LABEL, font=font, fill=(255, 255, 255, 255))
 
 os.makedirs(OUT, exist_ok=True)
 img.resize((512, 512), Image.LANCZOS).save(os.path.join(OUT, 'icon.png'))

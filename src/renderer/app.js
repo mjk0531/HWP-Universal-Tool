@@ -1,5 +1,5 @@
 'use strict';
-// HWPX2PDF renderer: file list, options, progress. The main process plans destinations and runs the worker.
+// HWP Universal Tool renderer: file list, options, progress. The main process plans destinations and runs the worker.
 const bridge = window.api;   // not "api": that name is the global the preload exposes
 const $ = (id) => document.getElementById(id);
 
@@ -9,7 +9,10 @@ const ERR = {
   print: 'PDF 인쇄·저장 명령이 실패함',
   nopdf: 'PDF가 만들어지지 않음',
   dst: '저장 폴더를 만들 수 없음',
-  copy: 'PDF를 저장할 수 없음 (같은 이름의 PDF가 다른 프로그램에서 열려 있는지 확인)',
+  save: '한글이 이 형식으로 저장하지 못함 (배포용 문서·암호가 걸린 문서일 수 있음)',
+  verify: '저장한 파일을 한글에서 다시 열 수 없음',
+  copy: '결과 파일을 저장할 수 없음 (같은 이름의 파일이 다른 프로그램에서 열려 있는지 확인)',
+  target: '알 수 없는 변환 형식',
   timeout: '제한 시간 초과로 중단함 (한글이 대화상자 등에서 멈춘 것으로 보임)',
   printer: 'Hancom PDF 변환기가 PDF를 만들지 않음 (맨 앞의 관리자 권한·보안 프로그램 창을 처리한 뒤 다시 시도)',
   crash: '변환 도중 한글이 종료됨',
@@ -21,6 +24,11 @@ const ERR = {
 const STATUS = {
   wait: ['대기', 'pill-wait'], run: ['변환 중', 'pill-run'], done: ['완료', 'pill-done'], fail: ['실패', 'pill-fail'], skip: ['건너뜀', 'pill-skip'],
 };
+const TARGET = {
+  pdf: { label: 'PDF', ext: '.pdf', hint: 'hwp·hwpx 문서를 PDF로 만듦. 변환 방식과 압축은 아래에서 선택.' },
+  hwp: { label: 'HWP', ext: '.hwp', hint: 'hwpx 문서를 한글 기본 형식(.hwp)으로 저장함. 이미 hwp인 파일은 건너뜀. 저장한 파일을 다시 열어 쪽수·글자가 원본과 같은지 확인함.' },
+  hwpx: { label: 'HWPX', ext: '.hwpx', hint: 'hwp 문서를 개방형 형식(.hwpx)으로 저장함. 이미 hwpx인 파일은 건너뜀. 저장한 파일을 다시 열어 쪽수·글자가 원본과 같은지 확인함.' },
+};
 const ICON = {
   open: '<svg viewBox="0 0 24 24"><path d="M14 3h7v7M21 3l-9 9M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/></svg>',
   folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
@@ -28,7 +36,7 @@ const ICON = {
   remove: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
 };
 
-let items = [];             // { id, path, root, name, dir, status, dst, pages, bytes, ms, code, msg }
+let items = [];             // { id, path, root, name, dir, status, dst, pages, bytes, ms, code, msg, target, ... }
 let seq = 0;
 let settings = {};
 let env = null;
@@ -61,11 +69,16 @@ function fmtSec(ms) {
   return m + '분 ' + Math.round(s - m * 60) + '초';
 }
 function setStatus(text) { $('status').textContent = text; }
+function curTarget() { return TARGET[settings.target] ? settings.target : 'pdf'; }
+function extOf(p) { const m = /\.[^.\\/]+$/.exec(String(p || '')); return m ? m[0].toLowerCase() : ''; }
+// a file the current target would convert (HWP/HWPX sources already in that format are skipped)
+function convertible(it) { const t = curTarget(); return t === 'pdf' || extOf(it.path) !== TARGET[t].ext; }
 
 // ---------------------------------------------------------------- list
 function newItem(e) {
   return { id: 'f' + (++seq), path: e.path, root: e.root || null, name: baseName(e.path), dir: dirName(e.path), status: 'wait', dst: '', pages: null, bytes: null, ms: null, code: '', msg: '',
-    cstate: '', before: null, cmsg: '' };   // cstate: '' | run | done | same | fail (compression)
+    cstate: '', before: null, cmsg: '',     // cstate: '' | run | done | same | fail (compression)
+    target: '', skipWhy: '', pages2: null, same: null };   // target of the result shown; skipWhy: same | exists
 }
 
 function rowHtml(it) {
@@ -84,22 +97,31 @@ function rowHtml(it) {
       size = `${esc(fmtBytes(it.before))} → <span class="saved">${esc(fmtBytes(it.bytes))}</span> (${Math.round((100 * it.bytes) / it.before)}%)`;
     } else if (it.cstate === 'same') size += ' · 압축해도 줄지 않음';
     else if (it.cstate === 'fail') size += ' · 압축 못 함';
-    const sub = [size, it.ms != null ? fmtSec(it.ms) : '', elsewhere ? esc(dirName(it.dst)) : ''].filter(Boolean).join(' · ');
+    let check = '';
+    if (it.same === false || (it.pages2 != null && it.pages2 !== it.pages)) {
+      check = `<span class="differ">다시 열어 보니 원본과 다름${it.pages2 !== it.pages ? ` (${it.pages2}쪽)` : ''}</span>`;
+    } else if (it.same === true) check = '<span class="checked">다시 열어 확인함</span>';
+    const sub = [size, check, it.ms != null ? fmtSec(it.ms) : '', elsewhere ? esc(dirName(it.dst)) : ''].filter(Boolean).join(' · ');
     result = `<div class="rmain">${esc(baseName(it.dst))}</div><div class="rsub">${sub}</div>`;
-    resultTitle = it.dst + (it.cmsg ? '\n' + it.cmsg : '');
+    resultTitle = it.dst + (it.cmsg ? '\n' + it.cmsg : '')
+      + (it.same === false ? '\n저장한 파일을 다시 열어 비교한 글자가 원본과 다름. 한글에서 열어 확인 필요' : '');
   } else if (it.status === 'fail') {
     result = `<div class="rmain err">${esc(ERR[it.code] || ERR.error)}</div>`;
     resultTitle = it.msg || '';
   } else if (it.status === 'skip') {
-    result = `<div class="rmain">같은 이름의 PDF가 있어 건너뜀</div><div class="rsub">${esc(baseName(it.dst))}</div>`;
-    resultTitle = it.dst;
+    if (it.skipWhy === 'same') {
+      result = `<div class="rmain">이미 ${esc((TARGET[it.target] || TARGET.pdf).label)} 문서라 건너뜀</div>`;
+    } else {
+      result = `<div class="rmain">같은 이름의 파일이 있어 건너뜀</div><div class="rsub">${esc(baseName(it.dst))}</div>`;
+      resultTitle = it.dst;
+    }
   }
   const dis = running ? ' disabled' : '';
   const btn = (act, title, extra) => `<button class="icon-btn" data-act="${act}" data-id="${it.id}" title="${title}"${extra || ''}>${ICON[act === 'show' ? 'folder' : act]}</button>`;
   let acts = '';
-  if (it.status === 'done') acts = btn('open', 'PDF 열기') + btn('show', '폴더에서 보기') + btn('retry', '다시 변환', dis);
+  if (it.status === 'done') acts = btn('open', '결과 파일 열기') + btn('show', '폴더에서 보기') + btn('retry', '다시 변환', dis);
   else if (it.status === 'fail') acts = btn('retry', '다시 변환', dis) + btn('remove', '목록에서 빼기', dis);
-  else if (it.status === 'skip') acts = (it.dst ? btn('show', '기존 PDF 위치 보기') : '') + btn('remove', '목록에서 빼기', dis);
+  else if (it.status === 'skip') acts = (it.dst && it.skipWhy !== 'same' ? btn('show', '기존 파일 위치 보기') : '') + btn('remove', '목록에서 빼기', dis);
   else if (it.status === 'wait') acts = btn('remove', '목록에서 빼기', dis);
   return `<td>${pill}</td>`
     + `<td title="${esc(it.path)}"><div class="fname">${esc(it.name)}</div><div class="fdir">${esc(it.dir)}</div></td>`
@@ -147,10 +169,11 @@ function refreshSummary() {
       + (c.fail ? `<span class="s-bad">실패<b>${c.fail}</b></span>` : '')
       + (c.skip ? `<span class="s-skip">건너뜀<b>${c.skip}</b></span>` : '')
     : '<span>목록이 비어 있음</span>';
-  const todo = c.wait + c.fail;
+  const todo = items.filter((i) => (i.status === 'wait' || i.status === 'fail') && convertible(i)).length;
   const blocked = env && !env.com;
+  const label = TARGET[curTarget()].label;
   $('start').disabled = running || todo === 0 || blocked;
-  $('start').textContent = todo ? `변환 시작 (${todo}개)` : '변환 시작';
+  $('start').textContent = todo ? `${label}로 변환 (${todo}개)` : `${label}로 변환`;
   $('clearDone').disabled = running || !(c.done + c.skip);
   $('clearAll').disabled = running || !items.length;
   $('addFiles').disabled = running;
@@ -181,6 +204,13 @@ function addResult(res, what) {
 
 // ---------------------------------------------------------------- options
 function applySettings() {
+  const t = curTarget();
+  for (const r of document.querySelectorAll('input[name="target"]')) r.checked = r.value === t;
+  $('targetHint').textContent = TARGET[t].hint;
+  $('pdfMethodCard').classList.toggle('hidden', t !== 'pdf');
+  $('pdfCompressCard').classList.toggle('hidden', t !== 'pdf');
+  $('envPrinter').classList.toggle('hidden', t !== 'pdf');
+  $('conflictRename').textContent = `새 이름으로 저장 (예: 문서 (1)${TARGET[t].ext})`;
   for (const r of document.querySelectorAll('input[name="method"]')) r.checked = r.value === settings.method;
   for (const r of document.querySelectorAll('input[name="outMode"]')) r.checked = r.value === settings.outMode;
   $('outDir').textContent = settings.outDir || '폴더를 선택하지 않음';
@@ -225,6 +255,7 @@ async function refreshEnv(force) {
   }
   pr.className = env.printer ? 'chip chip-ok' : 'chip chip-bad';
   pr.innerHTML = env.printer ? '<i></i>Hancom PDF 프린터' : '<i></i>Hancom PDF 프린터 없음';
+  pr.classList.toggle('hidden', curTarget() !== 'pdf');   // only PDF needs the printer
   const printerRadio = document.querySelector('input[name="method"][value="printer"]');
   printerRadio.disabled = !env.printer;
   $('printerMissing').classList.toggle('hidden', !!env.printer);
@@ -252,22 +283,22 @@ async function start() {
   const todo = items.filter((i) => i.status === 'wait' || i.status === 'fail');
   if (!todo.length || running) return;
   if (settings.outMode === 'folder' && !settings.outDir) {
-    setStatus('PDF를 저장할 폴더부터 선택 필요');
+    setStatus('저장할 폴더부터 선택 필요');
     const p = await bridge.pickOutDir('');
     if (!p) return;
     await save({ outDir: p });
   }
-  for (const it of todo) { it.status = 'wait'; it.code = ''; it.msg = ''; it.dst = ''; it.pages = null; it.bytes = null; it.ms = null; it.cstate = ''; it.before = null; it.cmsg = ''; }
+  for (const it of todo) resetItem(it);
   running = true;
   stopping = false;
-  batch = { total: todo.length, finished: 0, processed: 0, t0: Date.now(), current: '' };
+  batch = { total: todo.length, finished: 0, processed: 0, t0: Date.now(), current: '', label: TARGET[curTarget()].label };
   hideBanner();
   lockUi(true);
   rebuild();
   $('bar').classList.remove('done');
   updateProgress();
   const opts = {
-    method: effectiveMethod(), outMode: settings.outMode, outDir: settings.outDir, keepTree: !!settings.keepTree,
+    target: curTarget(), method: effectiveMethod(), outMode: settings.outMode, outDir: settings.outDir, keepTree: !!settings.keepTree,
     conflict: settings.conflict, openWhenDone: !!settings.openWhenDone, timeoutSec: Number(settings.timeoutSec) || 180,
     compress: settings.compress !== false, compressLevel: settings.compressLevel || 'recommended',
   };
@@ -276,7 +307,7 @@ async function start() {
     running = false;
     lockUi(false);
     rebuild();
-    const why = { busy: '이미 변환 중임', nooutdir: 'PDF를 저장할 폴더를 선택해야 함', outdir: '저장 폴더를 만들 수 없음: ' + ((r && r.msg) || '') };
+    const why = { busy: '이미 변환 중임', nooutdir: '저장할 폴더를 선택해야 함', outdir: '저장 폴더를 만들 수 없음: ' + ((r && r.msg) || '') };
     setStatus(why[r && r.error] || '변환을 시작할 수 없음');
   }
 }
@@ -287,7 +318,7 @@ function updateProgress() {
   $('bar').style.width = pct + '%';
   if (running) {
     const head = stopping ? '중지 중… 지금 파일까지 처리함'
-      : `변환 중 (${Math.min(batch.finished + 1, batch.total)}/${batch.total})${batch.fallback ? ' · PDF로 저장하기 방식' : ''}`;
+      : `${batch.label}로 변환 중 (${Math.min(batch.finished + 1, batch.total)}/${batch.total})${batch.fallback ? ' · PDF로 저장하기 방식' : ''}`;
     setStatus(batch.current && !stopping ? `${head} · ${batch.current}` : head);
     if (batch.processed > 0 && batch.finished < batch.total) {
       const avg = (Date.now() - batch.t0) / batch.processed;
@@ -300,6 +331,19 @@ function updateProgress() {
 }
 
 function byId(id) { return items.find((i) => i.id === id); }
+function resetItem(it) {
+  Object.assign(it, { status: 'wait', code: '', msg: '', dst: '', pages: null, bytes: null, ms: null, cstate: '', before: null, cmsg: '',
+    target: '', skipWhy: '', pages2: null, same: null });
+}
+// the list shows results for the selected format: switching it puts the files finished for another format back to "대기"
+function setTarget(t) {
+  if (running || !TARGET[t]) return;
+  let back = 0;
+  for (const it of items) if (it.status !== 'wait' && it.status !== 'run' && it.target && it.target !== t) { resetItem(it); back++; }
+  save({ target: t });
+  rebuild();
+  if (back) setStatus(`${back}개를 ${TARGET[t].label} 변환 대기로 되돌림`);
+}
 
 function onEvent(ev) {
   if (ev.type === 'log') return appendLog(ev.text, ev.level);
@@ -311,7 +355,8 @@ function onEvent(ev) {
     case 'plan':
       if (!it) break;
       it.dst = ev.dst;
-      if (ev.skip) { it.status = 'skip'; batch.finished++; updateRow(it); }
+      it.target = ev.target || curTarget();
+      if (ev.skip) { it.status = 'skip'; it.skipWhy = ev.skip; batch.finished++; updateRow(it); }
       break;
     case 'start':
       if (!it) break;
@@ -322,7 +367,8 @@ function onEvent(ev) {
       break;
     case 'done':
       if (!it) break;
-      Object.assign(it, { status: 'done', pages: ev.pages, bytes: ev.bytes, ms: ev.ms, dst: ev.dst || it.dst });
+      Object.assign(it, { status: 'done', pages: ev.pages, bytes: ev.bytes, ms: ev.ms, dst: ev.dst || it.dst, target: ev.target || it.target,
+        pages2: ev.pages2 != null ? ev.pages2 : null, same: typeof ev.same === 'boolean' ? ev.same : null });
       batch.finished++; batch.processed++;
       updateRow(it);
       break;
@@ -370,7 +416,8 @@ function onEvent(ev) {
       lastOutDir = settings.outMode === 'folder' && settings.outDir ? settings.outDir : (firstDone ? dirName(firstDone.dst) : '');
       const text = `${ev.stopped ? '중지됨 · ' : ''}완료 ${ev.done}개`
         + (ev.failed ? ` · 실패 ${ev.failed}개` : '') + (ev.skipped ? ` · 건너뜀 ${ev.skipped}개` : '')
-        + (ev.saved > 0 ? ` · 압축으로 ${fmtBytes(ev.saved)} 줄임` : '') + ` · ${fmtSec(ev.ms || 0)}`;
+        + (ev.saved > 0 ? ` · 압축으로 ${fmtBytes(ev.saved)} 줄임` : '')
+        + (ev.differ ? ` · 다시 열어 보니 원본과 다른 파일 ${ev.differ}개` : '') + ` · ${fmtSec(ev.ms || 0)}`;
       setStatus(text);
       showBanner(text, ev.done > 0 && !!lastOutDir);
       batch = null;
@@ -439,6 +486,7 @@ $('pickOut').addEventListener('click', async () => {
   if (p) save({ outDir: p, outMode: 'folder' });
 });
 for (const r of document.querySelectorAll('input[name="method"]')) r.addEventListener('change', (e) => save({ method: e.target.value }));
+for (const r of document.querySelectorAll('input[name="target"]')) r.addEventListener('change', (e) => setTarget(e.target.value));
 for (const r of document.querySelectorAll('input[name="outMode"]')) r.addEventListener('change', (e) => save({ outMode: e.target.value }));
 $('keepTree').addEventListener('change', (e) => save({ keepTree: e.target.checked }));
 $('conflict').addEventListener('change', (e) => save({ conflict: e.target.value }));
@@ -463,7 +511,7 @@ $('rows').addEventListener('click', (e) => {
   if (act === 'open') bridge.openPath(it.dst);
   else if (act === 'show') bridge.showItem(it.dst);
   else if (act === 'retry') {
-    Object.assign(it, { status: 'wait', dst: '', pages: null, bytes: null, ms: null, code: '', msg: '' });
+    resetItem(it);
     updateRow(it);
     refreshSummary();
   } else if (act === 'remove') {
@@ -516,20 +564,21 @@ setInterval(() => { if (running) updateProgress(); }, 1000);
   applySettings();
   try {
     const info = await bridge.appInfo();
-    document.title = `HWPX2PDF ${info.version}`;
+    document.title = `HWP Universal Tool ${info.version}`;
   } catch (e) { /* title stays */ }
   rebuild();
   refreshEnv(false);
 })();
 
 // test hook (tools/ui-test.js drives the window over CDP)
-window.__hwpx2pdf = {
+window.__hwput = {
   add: async (paths, recursive) => addResult(await bridge.expandPaths(paths, !!recursive), 'drop'),
   items: () => items.map((i) => ({ name: i.name, status: i.status, dst: i.dst, pages: i.pages, code: i.code, msg: i.msg,
-    bytes: i.bytes, before: i.before, cstate: i.cstate })),
+    bytes: i.bytes, before: i.before, cstate: i.cstate, target: i.target, skipWhy: i.skipWhy, pages2: i.pages2, same: i.same })),
   running: () => running,
   start,
   save,
+  setTarget,
   settings: () => Object.assign({}, settings),
   env: () => env,
 };

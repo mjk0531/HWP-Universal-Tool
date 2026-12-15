@@ -1,6 +1,7 @@
 'use strict';
-// HWPX2PDF - Electron main process: window, settings, file lists and the conversion runs.
-// The conversion itself is src/worker/hwp2pdf.ps1 (Hancom Office Hangul over COM, "Hancom PDF" printer).
+// HWP Universal Tool - Electron main process: window, settings, file lists and the conversion runs.
+// The conversion itself is src/worker/hwpconv.ps1 (Hancom Office Hangul over COM): hwp/hwpx to PDF through the
+// "Hancom PDF" printer, and hwpx <-> hwp with Hangul's own "save as".
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -9,15 +10,15 @@ const { spawn, execFile } = require('child_process');
 const { Worker } = require('worker_threads');
 
 // The real %TEMP%, read before anything changes it: the hidden Hangul instance only works silently on files in
-// there (see the worker), so conversions run in %TEMP%\hwpx2pdf-<pid>-<time> and that folder is deleted afterwards.
+// there (see the worker), so conversions run in %TEMP%\hwput-<pid>-<time> and that folder is deleted afterwards.
 const SYS_TEMP = process.env.TEMP || process.env.TMP || os.tmpdir();
 
 // Everything else lives beside the app, never in %APPDATA% / %LOCALAPPDATA%:
-//   packaged: <folder of the exe>\data      dev: <project>\data      (HWPX2PDF_DATA overrides)
+//   packaged: <folder of the exe>\data      dev: <project>\data      (HWPUT_DATA overrides)
 //   data\settings.json            settings
 //   data\local\<COMPUTERNAME>\    Electron profile, caches, logs, temp of this PC
 function resolveDataDir() {
-  if (process.env.HWPX2PDF_DATA) return process.env.HWPX2PDF_DATA;
+  if (process.env.HWPUT_DATA) return process.env.HWPUT_DATA;
   if (process.env.PORTABLE_EXECUTABLE_DIR) return path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'data');
   if (app.isPackaged) return path.join(path.dirname(process.execPath), 'data');
   return path.join(__dirname, '..', '..', 'data');
@@ -38,13 +39,17 @@ try {
 }
 
 const ROOT = path.join(__dirname, '..', '..');
-const WORKER = path.join(__dirname, '..', 'worker', 'hwp2pdf.ps1');
+const WORKER = path.join(__dirname, '..', 'worker', 'hwpconv.ps1');
 const POWERSHELL = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const SETTINGS = DATA_DIR ? path.join(DATA_DIR, 'settings.json') : null;
 const EXTS = new Set(['.hwpx', '.hwp']);
+const APP_NAME = 'HWP Universal Tool';
+// what a run converts to; HWP/HWPX sources already in the target format are skipped
+const TARGETS = { pdf: { ext: '.pdf', label: 'PDF' }, hwp: { ext: '.hwp', label: 'HWP' }, hwpx: { ext: '.hwpx', label: 'HWPX' } };
 
 const DEFAULTS = {
-  method: 'printer',      // printer = "Hancom PDF" printer, saveas = Hangul "PDF로 저장하기"
+  target: 'pdf',          // pdf | hwp | hwpx
+  method: 'printer',      // PDF: printer = "Hancom PDF" printer, saveas = Hangul "PDF로 저장하기"
   outMode: 'same',        // same = beside the source, folder = outDir
   outDir: '',
   keepTree: true,         // outMode folder + files added from a folder: mirror its subfolders
@@ -52,7 +57,7 @@ const DEFAULTS = {
   recursive: true,        // folder scan includes subfolders
   openWhenDone: false,
   timeoutSec: 180,        // one file taking longer than this = Hangul is stuck: kill it, go on with the next
-  compress: true,         // compress each PDF right after it is made (src/compress, the PDF_Tool algorithm)
+  compress: true,         // PDF: compress each PDF right after it is made (src/compress, the PDF_Tool algorithm)
   compressLevel: 'recommended',   // higher-quality | recommended | smaller-size
 };
 const LEVEL_NAMES = { 'higher-quality': '고품질', recommended: '권장', 'smaller-size': '저용량' };
@@ -156,10 +161,16 @@ async function expandPaths(paths, recursive) {
 function existsFile(p) { try { return fs.statSync(p).isFile(); } catch (e) { return false; } }
 
 function planJobs(items, opts) {
-  const reserved = new Set();
+  const T = TARGETS[opts.target] || TARGETS.pdf;
+  // the sources of this run are never a destination: "a.hwpx" -> HWP must not replace a listed "a.hwp"
+  const reserved = new Set(items.map((it) => it.path.toLowerCase()));
   const plan = [];
   for (const it of items) {
     const base = path.basename(it.path).replace(/\.(hwpx|hwp)$/i, '');
+    if (opts.target !== 'pdf' && path.extname(it.path).toLowerCase() === T.ext) {
+      plan.push({ id: it.id, src: it.path, dst: '', skip: 'same' });
+      continue;
+    }
     let dir = path.dirname(it.path);
     if (opts.outMode === 'folder' && opts.outDir) {
       dir = opts.outDir;
@@ -168,19 +179,19 @@ function planJobs(items, opts) {
         if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) dir = path.join(opts.outDir, rel);
       }
     }
-    let dst = path.join(dir, base + '.pdf');
+    let dst = path.join(dir, base + T.ext);
     const taken = (p) => reserved.has(p.toLowerCase());
     const uniq = () => {
       for (let n = 1; n < 10000; n++) {
-        const c = path.join(dir, `${base} (${n}).pdf`);
+        const c = path.join(dir, `${base} (${n})${T.ext}`);
         if (!taken(c) && !existsFile(c)) return c;
       }
-      return path.join(dir, `${base} (${Date.now()}).pdf`);
+      return path.join(dir, `${base} (${Date.now()})${T.ext}`);
     };
     let skip = false;
-    if (taken(dst)) dst = uniq();                       // two sources of this run -> same PDF name
+    if (taken(dst)) dst = uniq();                       // two sources of this run -> same name, or a listed source
     else if (existsFile(dst)) {
-      if (opts.conflict === 'skip') skip = true;
+      if (opts.conflict === 'skip') skip = 'exists';
       else if (opts.conflict === 'rename') dst = uniq();
     }
     if (!skip) reserved.add(dst.toLowerCase());
@@ -208,7 +219,7 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 function cleanStaleWorkDirs() {
   try {
     for (const n of fs.readdirSync(SYS_TEMP)) {
-      const m = /^hwpx2pdf-(\d+)-\d+$/.exec(n);
+      const m = /^(?:hwput|hwpx2pdf)-(\d+)-\d+$/.exec(n);   // hwpx2pdf-: before 2.0.0
       if (!m) continue;
       const pid = Number(m[1]);
       if (pid === process.pid || isAlive(pid)) continue;
@@ -271,7 +282,7 @@ function runWorker(r) {
     let proc;
     try {
       proc = spawn(POWERSHELL, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', WORKER,
-        '-JobFile', jobFile, '-WorkDir', r.workDir, '-Method', r.opts.method === 'saveas' ? 'saveas' : 'printer'],
+        '-JobFile', jobFile, '-WorkDir', r.workDir, '-Target', r.opts.target, '-Method', r.opts.method === 'saveas' ? 'saveas' : 'printer'],
       { windowsHide: true, cwd: r.workDir });
     } catch (e) {
       res.fatal = { code: 'spawn', msg: e.message };
@@ -320,9 +331,14 @@ function runWorker(r) {
           send({ type: 'start', id: ev.id });
         } else if (ev.ev === 'done') {
           const job = r.queue.find((j) => j.id === ev.id);
-          send({ type: 'done', id: ev.id, pages: ev.pages, bytes: ev.bytes, ms: ev.ms, dst: job ? job.dst : '' });
+          send({ type: 'done', id: ev.id, pages: ev.pages, bytes: ev.bytes, ms: ev.ms, dst: job ? job.dst : '', target: r.opts.target,
+            pages2: ev.pages2, same: ev.same });
           r.done.push(job ? job.dst : '');
-          if (r.opts.compress && job) r.compressChain = r.compressChain.then(() => compressOne(r, ev.id, job.dst)).catch(() => {});
+          if (ev.same === false || (ev.pages2 != null && ev.pages2 !== ev.pages)) {
+            r.differ++;
+            log(`저장한 파일을 다시 열어 보니 원본과 다름 (쪽 ${ev.pages} → ${ev.pages2}${ev.same === false ? ', 글자 다름' : ''}): ${job ? path.basename(job.dst) : ev.id}`, 'warn');
+          }
+          if (r.opts.target === 'pdf' && r.opts.compress && job) r.compressChain = r.compressChain.then(() => compressOne(r, ev.id, job.dst)).catch(() => {});
           finishOne(ev.id);
         } else if (ev.ev === 'fail') {
           send({ type: 'fail', id: ev.id, code: ev.code, msg: ev.msg, ms: ev.ms });
@@ -361,7 +377,7 @@ function runWorker(r) {
 // "다시 시도" after the user has dealt with that window is the usual way out.
 function fgLabel(fg) {
   if (!fg || !fg.pid) return '';
-  if (fg.pid === process.pid) return 'HWPX2PDF';
+  if (fg.pid === process.pid) return APP_NAME;
   return fg.title ? `${fg.title} (${fg.name || 'pid ' + fg.pid})` : (fg.name || `pid ${fg.pid}`);
 }
 
@@ -381,8 +397,8 @@ function stuckWindows(stuck) {
 }
 
 async function askPrinterStuck(left, stuck) {
-  // HWPX2PDF_STUCK_CHOICE=saveas|stop answers without a dialog (tools/ui-test.js)
-  if (/^(saveas|stop)$/.test(process.env.HWPX2PDF_STUCK_CHOICE || '')) return process.env.HWPX2PDF_STUCK_CHOICE;
+  // HWPUT_STUCK_CHOICE=saveas|stop answers without a dialog (tools/ui-test.js)
+  if (/^(saveas|stop)$/.test(process.env.HWPUT_STUCK_CHOICE || '')) return process.env.HWPUT_STUCK_CHOICE;
   const { atQuit, during } = stuckWindows(stuck);
   const any = !!(atQuit || during.length);
   try { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } catch (e) { /* closing */ }
@@ -400,7 +416,7 @@ async function askPrinterStuck(left, stuck) {
   lines.push('', `「PDF로 저장하기」로 계속하면 남은 ${left}개를 변환하지만, 가로 쪽의 오른쪽 칸·그림(직인 등)이 빠질 수 있고 메모가 함께 찍힘.`);
   const r = await dialog.showMessageBox(win, {
     type: 'warning',
-    title: 'HWPX2PDF',
+    title: APP_NAME,
     buttons: ['다시 시도', '「PDF로 저장하기」로 계속', '중지'],
     defaultId: 0,
     cancelId: 2,
@@ -419,20 +435,23 @@ function requestStop(r) {
 
 async function runBatch(items, opts) {
   const plan = planJobs(items, opts);
-  const workDir = path.join(SYS_TEMP, `hwpx2pdf-${process.pid}-${Date.now()}`);
+  if (!TARGETS[opts.target]) opts = Object.assign({}, opts, { target: 'pdf' });
+  const workDir = path.join(SYS_TEMP, `hwput-${process.pid}-${Date.now()}`);
   fs.mkdirSync(workDir, { recursive: true });
   const solidBefore = fs.existsSync(path.join(SYS_TEMP, 'SolidDocuments'));
   const r = { queue: [], stopped: false, worker: null, hwpPids: [], current: null, workDir, opts, done: [], failed: 0, skipped: 0, hadKill: false,
-    compressChain: Promise.resolve(), compressed: 0, saved: 0 };
+    compressChain: Promise.resolve(), compressed: 0, saved: 0, differ: 0 };
   run = r;
   const t0 = Date.now();
   for (const p of plan) {
-    send({ type: 'plan', id: p.id, dst: p.dst, skip: p.skip });
+    send({ type: 'plan', id: p.id, dst: p.dst, skip: p.skip, target: opts.target });
     if (p.skip) r.skipped++;
     else r.queue.push(p);
   }
-  log(`변환 시작: ${r.queue.length}개 (건너뜀 ${r.skipped}개), 방식 ${opts.method === 'saveas' ? '한글 PDF로 저장' : 'Hancom PDF 프린터'}`
-    + `, 압축 ${opts.compress ? LEVEL_NAMES[opts.compressLevel] || '권장' : '안 함'}`);
+  log(`변환 시작: ${TARGETS[opts.target].label}로 ${r.queue.length}개 (건너뜀 ${r.skipped}개)`
+    + (opts.target === 'pdf'
+      ? `, 방식 ${opts.method === 'saveas' ? '한글 PDF로 저장' : 'Hancom PDF 프린터'}, 압축 ${opts.compress ? LEVEL_NAMES[opts.compressLevel] || '권장' : '안 함'}`
+      : ', 한글 「다른 이름으로 저장하기」 후 다시 열어 확인'));
   send({ type: 'batch-start', total: plan.length, queued: r.queue.length });
 
   while (r.queue.length && !r.stopped) {
@@ -485,7 +504,7 @@ async function runBatch(items, opts) {
 
   // a killed worker cannot remove its print job from the Hancom PDF queue (the printer keeps printed jobs)
   if (r.hadKill) {
-    await runPs("try { Get-PrintJob -PrinterName 'Hancom PDF' -ErrorAction Stop | Where-Object { $_.DocumentName -match '^hwpx2pdf_\\d+\\.hwpx?$' } | " +
+    await runPs("try { Get-PrintJob -PrinterName 'Hancom PDF' -ErrorAction Stop | Where-Object { $_.DocumentName -match '^(hwput|hwpx2pdf)_\\d+\\.hwpx?$' } | " +
       'ForEach-Object { Remove-PrintJob -PrinterName \'Hancom PDF\' -ID $_.Id -Confirm:$false -ErrorAction SilentlyContinue } } catch {}', 30000);
   }
   try { fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch (e) { /* in use */ }
@@ -495,11 +514,12 @@ async function runBatch(items, opts) {
 
   await r.compressChain;   // PDFs still being compressed belong to this run
   const summary = { type: 'batch-end', done: r.done.length, failed: r.failed, skipped: r.skipped, stopped: r.stopped, ms: Date.now() - t0,
-    compressed: r.compressed, saved: r.saved };
+    compressed: r.compressed, saved: r.saved, differ: r.differ, target: opts.target };
   run = null;
   send(summary);
   log(`끝: 완료 ${summary.done}, 실패 ${summary.failed}, 건너뜀 ${summary.skipped}${r.stopped ? ' (중지됨)' : ''}, ${(summary.ms / 1000).toFixed(1)}초`
-    + (r.compressed ? `, 압축 ${r.compressed}개로 ${(r.saved / 1024).toFixed(0)} KB 줄임` : ''));
+    + (r.compressed ? `, 압축 ${r.compressed}개로 ${(r.saved / 1024).toFixed(0)} KB 줄임` : '')
+    + (r.differ ? `, 다시 열어 보니 원본과 다른 파일 ${r.differ}개` : ''));
 
   if (opts.openWhenDone && r.done.length) {
     const target = opts.outMode === 'folder' && opts.outDir ? opts.outDir : path.dirname(r.done[0]);
@@ -515,7 +535,7 @@ ipcMain.handle('settings:set', (_e, patch) => writeSettings(patch));
 
 ipcMain.handle('files:pick', async () => {
   const r = await dialog.showOpenDialog(win, {
-    title: '변환할 한글 파일 선택',
+    title: '변환할 한글 문서 선택',
     properties: ['openFile', 'multiSelections'],
     filters: [{ name: '한글 문서 (*.hwpx, *.hwp)', extensions: ['hwpx', 'hwp'] }, { name: '모든 파일', extensions: ['*'] }],
   });
@@ -523,14 +543,14 @@ ipcMain.handle('files:pick', async () => {
   return expandPaths(r.filePaths, false);
 });
 ipcMain.handle('folders:pick', async (_e, recursive) => {
-  const r = await dialog.showOpenDialog(win, { title: '한글 파일이 든 폴더 선택', properties: ['openDirectory', 'multiSelections'] });
+  const r = await dialog.showOpenDialog(win, { title: '한글 문서가 든 폴더 선택', properties: ['openDirectory', 'multiSelections'] });
   if (r.canceled) return { entries: [], ignored: 0 };
   return expandPaths(r.filePaths, !!recursive);
 });
 ipcMain.handle('paths:expand', (_e, paths, recursive) => expandPaths(paths, !!recursive));
 ipcMain.handle('outdir:pick', async (_e, current) => {
   const r = await dialog.showOpenDialog(win, {
-    title: 'PDF를 저장할 폴더 선택', defaultPath: current || undefined, properties: ['openDirectory', 'createDirectory'],
+    title: '변환한 파일을 저장할 폴더 선택', defaultPath: current || undefined, properties: ['openDirectory', 'createDirectory'],
   });
   return r.canceled ? null : r.filePaths[0];
 });
@@ -569,7 +589,7 @@ function createWindow() {
     x: b.x, y: b.y,
     minWidth: 900,
     minHeight: 600,
-    title: 'HWPX2PDF',
+    title: APP_NAME,
     backgroundColor: '#f4f6f9',
     show: false,
     autoHideMenuBar: true,
@@ -589,7 +609,7 @@ function createWindow() {
       e.preventDefault();
       const r = await dialog.showMessageBox(win, {
         type: 'warning', buttons: ['중지하고 종료', '계속 변환'], defaultId: 1, cancelId: 1,
-        title: 'HWPX2PDF', message: '변환이 진행 중임', detail: '지금 종료하면 남은 파일은 변환되지 않음.',
+        title: APP_NAME, message: '변환이 진행 중임', detail: '지금 종료하면 남은 파일은 변환되지 않음.',
       });
       if (r.response !== 0) return;
       quitting = true;
@@ -597,7 +617,7 @@ function createWindow() {
         // let Hangul finish the file in progress and quit by itself; kill only if that takes too long
         const rr = run;
         requestStop(rr);
-        win.setTitle('HWPX2PDF - 중지 중…');
+        win.setTitle(`${APP_NAME} - 중지 중…`);
         for (let i = 0; i < 120 && run === rr; i++) await delay(250);
         if (run === rr && rr.killNow) {
           rr.killNow();

@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'">
-  <title>HWPX2PDF</title>
+  <title>HWP Universal Tool</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 32 32"><path d="M8 3h11l7 7v17a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="currentColor" opacity=".18"/><path d="M8 3h11l7 7v17a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M19 3v7h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><text x="16" y="23" text-anchor="middle" font-size="7.5" font-weight="800" fill="currentColor" font-family="Pretendard">PDF</text></svg>
+        <svg viewBox="0 0 32 32"><path d="M8 3h11l7 7v17a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="currentColor" opacity=".18"/><path d="M8 3h11l7 7v17a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M19 3v7h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><text x="16" y="23" text-anchor="middle" font-size="7.5" font-weight="800" fill="currentColor" font-family="Pretendard">HWP</text></svg>
       </div>
       <div class="brand-text">
-        <h1>HWPX2PDF</h1>
-        <p>한글 문서 PDF 일괄 변환 · Hancom PDF 방식</p>
+        <h1>HWP Universal Tool</h1>
+        <p>한글 문서 일괄 변환 · PDF · HWP ↔ HWPX</p>
       </div>
     </div>
     <div class="env" id="env">
@@ -38,7 +38,7 @@
       <div class="table-wrap" id="tableWrap">
         <table class="list" id="list">
           <colgroup><col class="c-status"><col class="c-name"><col class="c-result"><col class="c-pages"><col class="c-act"></colgroup>
-          <thead><tr><th>상태</th><th>원본 파일</th><th>PDF / 결과</th><th class="num">쪽</th><th></th></tr></thead>
+          <thead><tr><th>상태</th><th>원본 파일</th><th>결과 파일</th><th class="num">쪽</th><th></th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
         <div class="empty" id="empty">
@@ -51,7 +51,17 @@
 
     <aside class="side" id="side">
       <section class="card opt">
-        <h2>변환 방식</h2>
+        <h2>변환 형식</h2>
+        <div class="seg" role="radiogroup" aria-label="변환 형식">
+          <label><input type="radio" name="target" value="pdf"><span>PDF<small>hwp · hwpx →</small></span></label>
+          <label><input type="radio" name="target" value="hwp"><span>HWP<small>hwpx →</small></span></label>
+          <label><input type="radio" name="target" value="hwpx"><span>HWPX<small>hwp →</small></span></label>
+        </div>
+        <p class="target-hint" id="targetHint"></p>
+      </section>
+
+      <section class="card opt" id="pdfMethodCard">
+        <h2>PDF 변환 방식</h2>
         <label class="radio" id="optPrinter">
           <input type="radio" name="method" value="printer">
           <span><b>Hancom PDF 프린터 <em class="tag">권장</em></b>
@@ -65,7 +75,7 @@
         </label>
       </section>
 
-      <section class="card opt">
+      <section class="card opt" id="pdfCompressCard">
         <h2>PDF 압축</h2>
         <label class="check"><input type="checkbox" id="compress"><span>만든 PDF를 바로 압축</span></label>
         <div class="levelbox" id="compressLevelBox">
@@ -90,9 +100,9 @@
       </section>
 
       <section class="card opt">
-        <h2>같은 이름의 PDF가 있으면</h2>
+        <h2>같은 이름의 파일이 있으면</h2>
         <select id="conflict">
-          <option value="rename">새 이름으로 저장 (예: 문서 (1).pdf)</option>
+          <option value="rename" id="conflictRename">새 이름으로 저장 (예: 문서 (1).pdf)</option>
           <option value="overwrite">덮어쓰기</option>
           <option value="skip">건너뛰기</option>
         </select>

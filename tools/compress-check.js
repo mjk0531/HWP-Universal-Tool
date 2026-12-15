@@ -11,7 +11,7 @@ const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
 const DIR = args[0];
 const LEVEL = opt('--level', 'recommended');
-const OUT = opt('--out', path.join('C:/Temp', 'hwpx2pdf_compress_check', LEVEL));
+const OUT = opt('--out', path.join('C:/Temp', 'hwput_compress_check', LEVEL));
 if (!DIR || !fs.existsSync(DIR)) { console.error('usage: node tools/compress-check.js <folder with PDFs> [--level ...]'); process.exit(2); }
 
 function render(mupdf, bytes) {
