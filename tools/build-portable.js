@@ -86,8 +86,12 @@ const staged = path.join(STAGE, NAME);
 fs.rmSync(STAGE, { recursive: true, force: true });
 fs.mkdirSync(STAGE, { recursive: true });
 fs.renameSync(unpacked, staged);
-// the app folder carries only what runs: drop the dev tools and node_modules electron-builder may have copied
-for (const d of ['tools', 'node_modules', 'dist', 'data']) tryRm(path.join(staged, 'resources', 'app', d));
+// the app folder carries only what runs: drop the dev tools; node_modules holds the production dependencies
+// (mupdf, pdf-lib and theirs, picked by electron-builder from package.json "dependencies") and stays
+for (const d of ['tools', 'dist', 'data']) tryRm(path.join(staged, 'resources', 'app', d));
+for (const dep of Object.keys(pkg.dependencies || {})) {
+  if (!fs.existsSync(path.join(staged, 'resources', 'app', 'node_modules', dep, 'package.json'))) throw new Error('dependency missing from the build: ' + dep);
+}
 for (const f of ['README.md', 'CHANGELOG.md']) if (fs.existsSync(path.join(PROJ, f))) fs.copyFileSync(path.join(PROJ, f), path.join(staged, f));
 if (fs.existsSync(path.join(PROJ, 'docs'))) fs.cpSync(path.join(PROJ, 'docs'), path.join(staged, 'docs'), { recursive: true });
 

@@ -6,6 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
+const { Worker } = require('worker_threads');
 
 // The real %TEMP%, read before anything changes it: the hidden Hangul instance only works silently on files in
 // there (see the worker), so conversions run in %TEMP%\hwpx2pdf-<pid>-<time> and that folder is deleted afterwards.
@@ -51,7 +52,10 @@ const DEFAULTS = {
   recursive: true,        // folder scan includes subfolders
   openWhenDone: false,
   timeoutSec: 180,        // one file taking longer than this = Hangul is stuck: kill it, go on with the next
+  compress: true,         // compress each PDF right after it is made (src/compress, the PDF_Tool algorithm)
+  compressLevel: 'recommended',   // higher-quality | recommended | smaller-size
 };
+const LEVEL_NAMES = { 'higher-quality': '고품질', recommended: '권장', 'smaller-size': '저용량' };
 
 function readSettings() {
   let s = {};
@@ -213,6 +217,48 @@ function cleanStaleWorkDirs() {
   } catch (e) { /* no temp listing */ }
 }
 
+// ---------------------------------------------------------------- compression (worker thread)
+// One worker thread compresses finished PDFs one after another while Hangul goes on with the next file.
+let cWorker = null;
+const cPending = new Map();
+let cSeq = 0;
+function compressWorker() {
+  if (cWorker) return cWorker;
+  const w = new Worker(path.join(__dirname, '..', 'compress', 'worker.js'));
+  const failAll = (msg) => {
+    for (const [key, done] of cPending) done({ key, ok: false, error: 'worker', msg });
+    cPending.clear();
+    if (cWorker === w) cWorker = null;
+  };
+  w.on('message', (m) => { const done = cPending.get(m.key); if (done) { cPending.delete(m.key); done(m); } });
+  w.on('error', (e) => failAll(String((e && e.message) || e)));
+  w.on('exit', (code) => failAll(`worker exited (${code})`));
+  w.unref();
+  cWorker = w;
+  return w;
+}
+function compressFile(file, level) {
+  return new Promise((resolve) => {
+    const key = ++cSeq;
+    cPending.set(key, resolve);
+    try {
+      compressWorker().postMessage({ key, path: file, level });
+    } catch (e) {
+      cPending.delete(key);
+      resolve({ key, ok: false, error: 'worker', msg: e.message });
+    }
+  });
+}
+
+async function compressOne(r, id, dst) {
+  send({ type: 'compressing', id });
+  const m = await compressFile(dst, r.opts.compressLevel);
+  send({ type: 'compressed', id, ok: m.ok, written: !!m.written, kept: !!m.kept, before: m.before, after: m.after, error: m.error, msg: m.msg, ms: m.ms });
+  if (m.ok && m.written) { r.compressed++; r.saved += m.before - m.after; }
+  else if (!m.ok) log(`압축 못 함 (변환한 PDF는 그대로 둠): ${path.basename(dst)}${m.msg ? ' · ' + m.msg : ''}`, 'warn');
+  else if (m.kept) log(`압축하면 글자가 달라져 원본 PDF 유지: ${path.basename(dst)}`, 'warn');
+}
+
 // ---------------------------------------------------------------- conversion run
 let run = null;   // { queue, stopped, worker, hwpPids, current, workDir, opts }
 
@@ -276,6 +322,7 @@ function runWorker(r) {
           const job = r.queue.find((j) => j.id === ev.id);
           send({ type: 'done', id: ev.id, pages: ev.pages, bytes: ev.bytes, ms: ev.ms, dst: job ? job.dst : '' });
           r.done.push(job ? job.dst : '');
+          if (r.opts.compress && job) r.compressChain = r.compressChain.then(() => compressOne(r, ev.id, job.dst)).catch(() => {});
           finishOne(ev.id);
         } else if (ev.ev === 'fail') {
           send({ type: 'fail', id: ev.id, code: ev.code, msg: ev.msg, ms: ev.ms });
@@ -352,7 +399,8 @@ async function runBatch(items, opts) {
   const workDir = path.join(SYS_TEMP, `hwpx2pdf-${process.pid}-${Date.now()}`);
   fs.mkdirSync(workDir, { recursive: true });
   const solidBefore = fs.existsSync(path.join(SYS_TEMP, 'SolidDocuments'));
-  const r = { queue: [], stopped: false, worker: null, hwpPids: [], current: null, workDir, opts, done: [], failed: 0, skipped: 0, hadKill: false };
+  const r = { queue: [], stopped: false, worker: null, hwpPids: [], current: null, workDir, opts, done: [], failed: 0, skipped: 0, hadKill: false,
+    compressChain: Promise.resolve(), compressed: 0, saved: 0 };
   run = r;
   const t0 = Date.now();
   for (const p of plan) {
@@ -360,7 +408,8 @@ async function runBatch(items, opts) {
     if (p.skip) r.skipped++;
     else r.queue.push(p);
   }
-  log(`변환 시작: ${r.queue.length}개 (건너뜀 ${r.skipped}개), 방식 ${opts.method === 'saveas' ? '한글 PDF로 저장' : 'Hancom PDF 프린터'}`);
+  log(`변환 시작: ${r.queue.length}개 (건너뜀 ${r.skipped}개), 방식 ${opts.method === 'saveas' ? '한글 PDF로 저장' : 'Hancom PDF 프린터'}`
+    + `, 압축 ${opts.compress ? LEVEL_NAMES[opts.compressLevel] || '권장' : '안 함'}`);
   send({ type: 'batch-start', total: plan.length, queued: r.queue.length });
 
   while (r.queue.length && !r.stopped) {
@@ -418,10 +467,13 @@ async function runBatch(items, opts) {
   const solid = path.join(SYS_TEMP, 'SolidDocuments');
   if (!solidBefore) { try { if (!fs.readdirSync(solid).length) fs.rmdirSync(solid); } catch (e) { /* not there */ } }
 
-  const summary = { type: 'batch-end', done: r.done.length, failed: r.failed, skipped: r.skipped, stopped: r.stopped, ms: Date.now() - t0 };
+  await r.compressChain;   // PDFs still being compressed belong to this run
+  const summary = { type: 'batch-end', done: r.done.length, failed: r.failed, skipped: r.skipped, stopped: r.stopped, ms: Date.now() - t0,
+    compressed: r.compressed, saved: r.saved };
   run = null;
   send(summary);
-  log(`끝: 완료 ${summary.done}, 실패 ${summary.failed}, 건너뜀 ${summary.skipped}${r.stopped ? ' (중지됨)' : ''}, ${(summary.ms / 1000).toFixed(1)}초`);
+  log(`끝: 완료 ${summary.done}, 실패 ${summary.failed}, 건너뜀 ${summary.skipped}${r.stopped ? ' (중지됨)' : ''}, ${(summary.ms / 1000).toFixed(1)}초`
+    + (r.compressed ? `, 압축 ${r.compressed}개로 ${(r.saved / 1024).toFixed(0)} KB 줄임` : ''));
 
   if (opts.openWhenDone && r.done.length) {
     const target = opts.outMode === 'folder' && opts.outDir ? opts.outDir : path.dirname(r.done[0]);

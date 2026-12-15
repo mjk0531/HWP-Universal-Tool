@@ -29,6 +29,27 @@ Electron GUI, 글꼴은 Pretendard 사용.
 두 방식 모두 PDF 제작 프로그램은 「Hancom PDF」로 기록됨. 2026-12-15 실측: 근태기록부(가로 쪽)는 「PDF로 저장하기」에서
 비고·본인 서명 칸과 직인이 빠지고, 프린터 방식에서는 모두 나옴.
 
+## PDF 압축 (기본으로 켜짐)
+
+「만든 PDF를 바로 압축」을 켜 두면 PDF가 만들어지는 즉시 압축함. 압축은 다음 파일 변환과 동시에 진행되어 전체 시간이 거의
+늘지 않음. 압축 방식은 PDF Tool의 압축과 같음.
+
+1. 그림(JPEG·무손실 RGB/회색)을 단계별 최대 크기에 맞춰 줄이고 JPEG으로 다시 저장. 직인처럼 투명 영역(마스크)이 있는
+   그림은 마스크를 그대로 둬서 글자 위에 겹친 모양이 유지됨
+2. MuPDF로 글꼴에서 쓰지 않는 글자를 빼고, 중복 개체를 합치고, 스트림을 다시 압축함
+
+| 단계 | 그림 품질 | 그림 최대 크기 |
+|---|---|---|
+| 고품질 | 88 | 2400 px |
+| **권장 (기본)** | 80 | 2000 px |
+| 저용량 | 65 | 1280 px |
+
+- 압축 전후로 모든 쪽의 글자를 비교해, 하나라도 다르면 압축하지 않고 변환한 PDF를 그대로 둠
+- 압축해도 줄지 않으면 원래 PDF 유지. 압축본은 같은 폴더에 임시 이름으로 쓴 뒤 한 번에 바꿔 넣으므로 중간에 끊겨도 원래 PDF가 남음
+- 목록의 결과 칸에 `164 KB → 154 KB (94%)`처럼 표시되고, 끝나면 줄인 용량 합계가 나옴
+- 2026-12-15 실측(권장): 지원사업 양식·증빙 PDF 16개 3,601 KB → 2,905 KB(81%). 직인·서명 그림이 있는 문서는 55~74%,
+  글자만 있는 양식은 86~94%. 쪽마다 압축 전후 화면을 비교해 달라진 곳 없음(`tools/compress-check.js`)
+
 ## 저장 위치와 파일 이름
 
 - **원본 파일과 같은 폴더**: `문서.hwpx` → 같은 폴더의 `문서.pdf`
@@ -74,10 +95,24 @@ Electron GUI, 글꼴은 Pretendard 사용.
 npm install          # Electron, electron-builder, Pretendard (캐시는 C:\Temp\build-cache 권장)
 npm start            # 개발 실행 (설정: <프로젝트>\data)
 npm test -- --src <hwpx 샘플 폴더>   # 실제 한글로 변환하는 전체 테스트 (샘플 4개 이상, 결과·화면은 C:\Temp\hwpx2pdf_ui)
+node tools/compress-check.js <PDF 폴더> [--level recommended]   # 압축만 검사 (원본은 건드리지 않음)
 npm run build        # dist\HWPX2PDF-<버전>-win-x64-portable 폴더 + zip
 ```
 
 - `src/worker/hwp2pdf.ps1` — 실제 변환 (PowerShell 5.1, 한글 COM `HWPFrame.HwpObject`). ASCII 전용 파일로 유지 필요
-- `src/main/index.js` — 저장 위치 결정, 변환 실행·중지·제한 시간, 설정
+- `src/main/index.js` — 저장 위치 결정, 변환 실행·중지·제한 시간, 설정, 압축 대기열
+- `src/compress/` — PDF 압축 (PDF Tool `compress.ts`를 Node로 옮김: pdf-lib + MuPDF, 별도 스레드에서 실행)
 - `src/renderer/` — 화면 (Pretendard Variable 내장)
 - 아이콘: `python tools/make-icon.py <Pretendard-Bold.ttf>`
+
+## 사용한 오픈소스
+
+| 구성 요소 | 라이선스 | 용도 |
+|---|---|---|
+| [MuPDF](https://mupdf.com) (`mupdf` npm) | AGPL-3.0-or-later | PDF 압축(글꼴 정리·다시 저장·그림 인코딩) |
+| [pdf-lib](https://pdf-lib.js.org) | MIT | PDF 그림 교체 |
+| Electron | MIT | 화면 |
+| Pretendard | SIL OFL 1.1 | 글꼴 |
+
+라이선스 원문 위치(배포 폴더 기준): MuPDF·pdf-lib는 `resources\app\node_modules\<이름>\LICENSE*`,
+Electron은 `LICENSE.electron.txt`, Pretendard는 `resources\app\src\renderer\fonts\Pretendard-LICENSE.txt`.

@@ -66,6 +66,19 @@
       </section>
 
       <section class="card opt">
+        <h2>PDF 압축</h2>
+        <label class="check"><input type="checkbox" id="compress"><span>만든 PDF를 바로 압축</span></label>
+        <div class="levelbox" id="compressLevelBox">
+          <select id="compressLevel">
+            <option value="higher-quality">고품질 · 그림을 원본에 가깝게 유지</option>
+            <option value="recommended">권장 · 작은 글자도 선명하게 유지하며 줄임</option>
+            <option value="smaller-size">저용량 · 그림을 가장 작게 줄임</option>
+          </select>
+          <small class="hint">PDF Tool과 같은 방식. 그림을 다시 압축하고 글꼴·구조를 정리함. 글자·표·직인은 그대로 두며, 글자가 하나라도 달라지면 압축하지 않고 원본 유지.</small>
+        </div>
+      </section>
+
+      <section class="card opt">
         <h2>저장 위치</h2>
         <label class="radio compact"><input type="radio" name="outMode" value="same"><span><b>원본 파일과 같은 폴더</b></span></label>
         <label class="radio compact"><input type="radio" name="outMode" value="folder"><span><b>지정한 폴더</b></span></label>

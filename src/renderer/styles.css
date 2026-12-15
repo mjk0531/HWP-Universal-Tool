@@ -195,6 +195,10 @@ td.num { font-variant-numeric: tabular-nums; color: var(--muted); }
 select {
   width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); cursor: pointer;
 }
+.levelbox { margin: 8px 0 0 22px; }
+.levelbox.off { opacity: .45; pointer-events: none; }
+.levelbox .hint { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.rsub .saved { color: var(--ok); font-weight: 600; }
 .inline { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); }
 .inline input { width: 76px; height: 30px; padding: 0 8px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--panel); text-align: right; }
 

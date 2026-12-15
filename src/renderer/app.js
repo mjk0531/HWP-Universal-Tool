@@ -64,7 +64,8 @@ function setStatus(text) { $('status').textContent = text; }
 
 // ---------------------------------------------------------------- list
 function newItem(e) {
-  return { id: 'f' + (++seq), path: e.path, root: e.root || null, name: baseName(e.path), dir: dirName(e.path), status: 'wait', dst: '', pages: null, bytes: null, ms: null, code: '', msg: '' };
+  return { id: 'f' + (++seq), path: e.path, root: e.root || null, name: baseName(e.path), dir: dirName(e.path), status: 'wait', dst: '', pages: null, bytes: null, ms: null, code: '', msg: '',
+    cstate: '', before: null, cmsg: '' };   // cstate: '' | run | done | same | fail (compression)
 }
 
 function rowHtml(it) {
@@ -77,9 +78,15 @@ function rowHtml(it) {
     resultTitle = it.dst;
   } else if (it.status === 'done') {
     const elsewhere = dirName(it.dst).toLowerCase() !== it.dir.toLowerCase();
-    const sub = [fmtBytes(it.bytes), it.ms != null ? fmtSec(it.ms) : '', elsewhere ? dirName(it.dst) : ''].filter(Boolean).join(' · ');
-    result = `<div class="rmain">${esc(baseName(it.dst))}</div><div class="rsub">${esc(sub)}</div>`;
-    resultTitle = it.dst;
+    let size = esc(fmtBytes(it.bytes));
+    if (it.cstate === 'run') size += ' · 압축 중…';
+    else if (it.cstate === 'done') {
+      size = `${esc(fmtBytes(it.before))} → <span class="saved">${esc(fmtBytes(it.bytes))}</span> (${Math.round((100 * it.bytes) / it.before)}%)`;
+    } else if (it.cstate === 'same') size += ' · 압축해도 줄지 않음';
+    else if (it.cstate === 'fail') size += ' · 압축 못 함';
+    const sub = [size, it.ms != null ? fmtSec(it.ms) : '', elsewhere ? esc(dirName(it.dst)) : ''].filter(Boolean).join(' · ');
+    result = `<div class="rmain">${esc(baseName(it.dst))}</div><div class="rsub">${sub}</div>`;
+    resultTitle = it.dst + (it.cmsg ? '\n' + it.cmsg : '');
   } else if (it.status === 'fail') {
     result = `<div class="rmain err">${esc(ERR[it.code] || ERR.error)}</div>`;
     resultTitle = it.msg || '';
@@ -183,6 +190,9 @@ function applySettings() {
   $('recursive').checked = !!settings.recursive;
   $('openWhenDone').checked = !!settings.openWhenDone;
   $('timeoutSec').value = settings.timeoutSec || 180;
+  $('compress').checked = settings.compress !== false;
+  $('compressLevel').value = settings.compressLevel || 'recommended';
+  $('compressLevelBox').classList.toggle('off', settings.compress === false);
   const folder = settings.outMode === 'folder';
   $('outDirBox').classList.toggle('off', !folder);
   $('keepTreeBox').classList.toggle('off', !folder);
@@ -247,7 +257,7 @@ async function start() {
     if (!p) return;
     await save({ outDir: p });
   }
-  for (const it of todo) { it.status = 'wait'; it.code = ''; it.msg = ''; it.dst = ''; it.pages = null; it.bytes = null; it.ms = null; }
+  for (const it of todo) { it.status = 'wait'; it.code = ''; it.msg = ''; it.dst = ''; it.pages = null; it.bytes = null; it.ms = null; it.cstate = ''; it.before = null; it.cmsg = ''; }
   running = true;
   stopping = false;
   batch = { total: todo.length, finished: 0, processed: 0, t0: Date.now(), current: '' };
@@ -259,6 +269,7 @@ async function start() {
   const opts = {
     method: effectiveMethod(), outMode: settings.outMode, outDir: settings.outDir, keepTree: !!settings.keepTree,
     conflict: settings.conflict, openWhenDone: !!settings.openWhenDone, timeoutSec: Number(settings.timeoutSec) || 180,
+    compress: settings.compress !== false, compressLevel: settings.compressLevel || 'recommended',
   };
   const r = await bridge.start(todo.map((i) => ({ id: i.id, path: i.path, root: i.root })), opts);
   if (!r || !r.ok) {
@@ -322,6 +333,22 @@ function onEvent(ev) {
       updateRow(it);
       appendLog(`실패: ${it.name} — ${ERR[it.code] || ERR.error}${ev.msg ? ' (' + ev.msg + ')' : ''}`, 'error');
       break;
+    case 'compressing':
+      if (!it) break;
+      it.cstate = 'run';
+      updateRow(it);
+      break;
+    case 'compressed':
+      if (!it) break;
+      if (ev.ok && ev.written) {
+        Object.assign(it, { cstate: 'done', before: ev.before, bytes: ev.after, cmsg: '' });
+      } else if (ev.ok) {
+        Object.assign(it, { cstate: 'same', cmsg: ev.kept ? '압축하면 글자가 달라져 원본 유지' : '' });
+      } else {
+        Object.assign(it, { cstate: 'fail', cmsg: '압축 못 함: ' + (ev.msg || ev.error || '') });
+      }
+      updateRow(it);
+      break;
     case 'method':
       // the Hancom PDF printer made no PDF and the user chose to go on with "PDF로 저장하기" (this run only)
       if (batch) batch.fallback = ev.method === 'saveas';
@@ -342,7 +369,8 @@ function onEvent(ev) {
       const firstDone = items.find((i) => i.status === 'done' && i.dst);
       lastOutDir = settings.outMode === 'folder' && settings.outDir ? settings.outDir : (firstDone ? dirName(firstDone.dst) : '');
       const text = `${ev.stopped ? '중지됨 · ' : ''}완료 ${ev.done}개`
-        + (ev.failed ? ` · 실패 ${ev.failed}개` : '') + (ev.skipped ? ` · 건너뜀 ${ev.skipped}개` : '') + ` · ${fmtSec(ev.ms || 0)}`;
+        + (ev.failed ? ` · 실패 ${ev.failed}개` : '') + (ev.skipped ? ` · 건너뜀 ${ev.skipped}개` : '')
+        + (ev.saved > 0 ? ` · 압축으로 ${fmtBytes(ev.saved)} 줄임` : '') + ` · ${fmtSec(ev.ms || 0)}`;
       setStatus(text);
       showBanner(text, ev.done > 0 && !!lastOutDir);
       batch = null;
@@ -415,6 +443,8 @@ for (const r of document.querySelectorAll('input[name="outMode"]')) r.addEventLi
 $('keepTree').addEventListener('change', (e) => save({ keepTree: e.target.checked }));
 $('conflict').addEventListener('change', (e) => save({ conflict: e.target.value }));
 $('openWhenDone').addEventListener('change', (e) => save({ openWhenDone: e.target.checked }));
+$('compress').addEventListener('change', (e) => save({ compress: e.target.checked }));
+$('compressLevel').addEventListener('change', (e) => save({ compressLevel: e.target.value }));
 $('timeoutSec').addEventListener('change', (e) => {
   const v = Math.min(3600, Math.max(20, Math.round(Number(e.target.value) || 180)));
   save({ timeoutSec: v });
@@ -495,7 +525,8 @@ setInterval(() => { if (running) updateProgress(); }, 1000);
 // test hook (tools/ui-test.js drives the window over CDP)
 window.__hwpx2pdf = {
   add: async (paths, recursive) => addResult(await bridge.expandPaths(paths, !!recursive), 'drop'),
-  items: () => items.map((i) => ({ name: i.name, status: i.status, dst: i.dst, pages: i.pages, code: i.code, msg: i.msg })),
+  items: () => items.map((i) => ({ name: i.name, status: i.status, dst: i.dst, pages: i.pages, code: i.code, msg: i.msg,
+    bytes: i.bytes, before: i.before, cstate: i.cstate })),
   running: () => running,
   start,
   save,

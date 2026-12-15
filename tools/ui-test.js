@@ -148,6 +148,17 @@ async function main() {
     const pdfOk = done.every((i) => isPdf(i.dst) && i.dst.startsWith(PDFOUT));
     check('PDFs exist, are complete and sit in the output folder', pdfOk, done.map((i) => path.relative(OUT, i.dst)));
     check('subfolder kept', done.some((i) => i.dst.includes(path.join(PDFOUT, '하위 폴더'))));
+    // compression (on by default, "권장"): every PDF went through it, the shown size is the file's size, nothing left over
+    const sizeOf = (p) => { try { return fs.statSync(p).size; } catch (e) { return -1; } };
+    check('compressed after conversion', done.every((i) => ['done', 'same'].includes(i.cstate)) && done.some((i) => i.cstate === 'done')
+      && done.every((i) => sizeOf(i.dst) === i.bytes) && done.filter((i) => i.cstate === 'done').every((i) => i.bytes < i.before),
+    done.map((i) => [i.name, i.cstate, i.before, i.bytes, sizeOf(i.dst)]));
+    const tmpLeft = [];
+    const walkTmp = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walkTmp(p); else if (/^~\$|\.tmp$/i.test(e.name)) tmpLeft.push(p); } };
+    walkTmp(PDFOUT);
+    check('no compression temp files left', tmpLeft.length === 0, tmpLeft);
+    const bannerText = await ev("document.getElementById('status').textContent");
+    check('status shows the saving', /압축으로 .+ 줄임/.test(bannerText), bannerText);
     const workLeft = fs.readdirSync(process.env.TEMP).filter((n) => /^hwpx2pdf-/.test(n));
     check('temp work folder removed', workLeft.length === 0, workLeft);
     const q = require('child_process').spawnSync('powershell', ['-NoProfile', '-Command',
