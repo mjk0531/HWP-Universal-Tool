@@ -7,8 +7,9 @@ param(
 # One Hangul instance converts the whole list; progress goes to stdout as JSON lines:
 #   {"ev":"hwp","pid":"1234"}  {"ev":"start","id":..}  {"ev":"done","id":..,"pages":n,"bytes":n,"ms":n}
 #   {"ev":"fail","id":..,"code":"read|open|print|nopdf|dst|copy|error","msg":".."}
-#   {"ev":"stuck","id":..,"msg":"..","fg":{pid,name,title}}   the Hancom PDF converter wrote nothing: this file is
-#     NOT finished, the worker ends; fg = the foreground window at that moment
+#   {"ev":"stuck","id":..,"msg":"..","fg":{pid,name,title},"seen":[..],"now":{..}}   the Hancom PDF converter wrote
+#     nothing: this file is NOT finished, the worker ends; fg = the window in front when the converter was found gone,
+#     seen = every window (one per process) that was in front while printing, now = the one in front when reporting
 #   {"ev":"fatal","code":"nocom","msg":".."}  {"ev":"stopped"}  {"ev":"end"}
 # A file named "stop" in WorkDir ends the run after the file in progress (graceful: Hangul is quit, not killed).
 #
@@ -24,8 +25,11 @@ param(
 # - The printer keeps printed jobs ("keep printed documents" is set by the Hancom installer); the converter normally
 #   deletes the job it converted. While the foreground window belongs to an elevated or protected program (seen
 #   2026-12-15: an AhnLab Safe Transaction prompt) the converter starts and quits at once and writes nothing; with a
-#   normal window in front it works again. This script then reports "stuck" within seconds, naming the foreground
-#   window, instead of waiting, and removes the jobs it left in the queue.
+#   normal window in front it works again. While printing, the hidden Hangul itself takes the foreground for a
+#   moment (seen in 5 of 9 runs 3.5 s in); a window of a higher-integrity program in front presumably blocks that.
+#   Normal windows in front (Claude, Edge, a WinForms window), even with keys being pressed into them, converted fine
+#   in all 15 runs of 2026-12-15. This script reports "stuck" within seconds instead of waiting, naming the windows
+#   that were in front (see Wait-Pdf), and removes the jobs it left in the queue.
 # - Killing Hangul in the middle of printing is avoided (graceful stop file); main kills only on a real hang.
 # This file stays ASCII-only: Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page.
 
@@ -82,10 +86,24 @@ function Test-Converter {
 function Wait-Pdf([string]$path, [int]$timeoutSec, [bool]$watchConverter) {
     # 'ok' when the PDF has stopped growing and nobody holds it open any more; 'stuck' when the Hancom PDF converter
     # is gone while the file is still empty (broken printer side); 'timeout' otherwise
+    # While waiting on the printer route it also records the windows that come to the front (fgSeen, by process) and
+    # the one in front when the converter is first seen gone with nothing written (fgAtQuit): the window in front
+    # seconds later, when "stuck" is reported, can be an innocent one (2026-12-15: a normal Edge window was reported;
+    # Edge in front converted fine 7 of 7 times afterwards).
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $last = -1; $same = 0; $idleSince = $null
+    $last = -1; $same = 0; $idleSince = $null; $lastHwnd = -1
+    $script:fgSeen = New-Object System.Collections.ArrayList
+    $script:fgAtQuit = $null
     while ($sw.Elapsed.TotalSeconds -lt $timeoutSec) {
         Start-Sleep -Milliseconds 200
+        if ($watchConverter) {
+            $w = Get-FgWindow
+            if ($w -and $w.hwnd -ne $lastHwnd) {
+                $lastHwnd = $w.hwnd
+                $known = @($script:fgSeen | ForEach-Object { $_.pid })
+                if ($script:fgSeen.Count -lt 8 -and $known -notcontains $w.pid) { [void]$script:fgSeen.Add((Get-FgInfo $w)) }
+            }
+        }
         $len = 0
         if (Test-Path -LiteralPath $path) { $len = (Get-Item -LiteralPath $path).Length }
         if ($len -gt 0) {
@@ -101,15 +119,19 @@ function Wait-Pdf([string]$path, [int]$timeoutSec, [bool]$watchConverter) {
             }
         } elseif ($watchConverter -and $sw.Elapsed.TotalSeconds -gt 2) {
             if (Test-Converter) { $idleSince = $null }
-            elseif ($null -eq $idleSince) { $idleSince = $sw.Elapsed.TotalSeconds }
+            elseif ($null -eq $idleSince) {
+                $idleSince = $sw.Elapsed.TotalSeconds
+                if ($null -eq $script:fgAtQuit) { $script:fgAtQuit = Get-FgInfo (Get-FgWindow) }
+            }
             elseif ($sw.Elapsed.TotalSeconds - $idleSince -gt 8) { return 'stuck' }
         }
     }
     return 'timeout'
 }
 
-function Get-ForegroundInfo {
-    # the window in front when the converter gave up (compiled only then: Add-Type takes a moment)
+$fgReady = $false
+function Initialize-Fg {
+    # compiled once per run (Add-Type costs ~0.3 s): the printer route samples the foreground window while it waits
     try {
         if (-not ('H2PFg' -as [type])) {
             Add-Type -TypeDefinition @'
@@ -123,15 +145,30 @@ public static class H2PFg {
 }
 '@
         }
+        $script:fgReady = $true
+    } catch { $script:fgReady = $false }
+}
+function Get-FgWindow {
+    # handle + pid of the foreground window; cheap enough for every 200 ms tick
+    if (-not $script:fgReady) { return $null }
+    try {
         $h = [H2PFg]::GetForegroundWindow()
-        $fgPid = [uint32]0
-        [void][H2PFg]::GetWindowThreadProcessId($h, [ref]$fgPid)
-        $sb = New-Object System.Text.StringBuilder 256
-        [void][H2PFg]::GetWindowText($h, $sb, 256)
-        $name = ''
-        try { $name = (Get-Process -Id $fgPid -ErrorAction Stop).ProcessName } catch {}
-        return [ordered]@{ pid = [int]$fgPid; name = $name; title = $sb.ToString() }
+        $p = [uint32]0
+        [void][H2PFg]::GetWindowThreadProcessId($h, [ref]$p)
+        return @{ hwnd = [long]$h; pid = [int]$p }
     } catch { return $null }
+}
+function Get-FgInfo($w) {
+    if ($null -eq $w) { return $null }
+    $sb = New-Object System.Text.StringBuilder 256
+    try { [void][H2PFg]::GetWindowText([IntPtr]$w.hwnd, $sb, 256) } catch {}
+    $name = ''
+    try { $name = (Get-Process -Id $w.pid -ErrorAction Stop).ProcessName } catch {}
+    return [ordered]@{ pid = $w.pid; name = $name; title = $sb.ToString() }
+}
+function Get-ForegroundInfo {
+    if (-not $script:fgReady) { Initialize-Fg }
+    return (Get-FgInfo (Get-FgWindow))
 }
 
 function Test-PdfFile([string]$path) {
@@ -163,6 +200,7 @@ function Get-TmFiles {
     return @(Get-ChildItem -LiteralPath $env:TEMP -Filter '$tm*.tmp' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 }
 
+if ($Method -ne 'saveas') { Initialize-Fg }   # after the function definitions: a script runs top to bottom
 $i = 0
 $stopped = $false
 foreach ($job in $jobs) {
@@ -222,7 +260,9 @@ foreach ($job in $jobs) {
         Emit ([ordered]@{ ev = 'done'; id = $id; pages = $pages; bytes = $bytes; ms = [int]$sw.ElapsedMilliseconds })
     } catch {
         if ($isStuck) {
-            Emit ([ordered]@{ ev = 'stuck'; id = $id; msg = $_.Exception.Message; ms = [int]$sw.ElapsedMilliseconds; fg = (Get-ForegroundInfo) })
+            $fgQuit = if ($script:fgAtQuit) { $script:fgAtQuit } else { Get-ForegroundInfo }
+            Emit ([ordered]@{ ev = 'stuck'; id = $id; msg = $_.Exception.Message; ms = [int]$sw.ElapsedMilliseconds
+                fg = $fgQuit; seen = @($script:fgSeen.ToArray()); now = (Get-ForegroundInfo) })
         } else {
             Emit ([ordered]@{ ev = 'fail'; id = $id; code = $code; msg = $_.Exception.Message; ms = [int]$sw.ElapsedMilliseconds })
         }

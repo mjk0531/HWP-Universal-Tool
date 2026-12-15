@@ -332,7 +332,8 @@ function runWorker(r) {
           // the file is not finished: it stays in the queue, runBatch decides how to go on
           clearTimeout(timer);
           r.current = null;
-          res.stuck = { id: ev.id, msg: ev.msg, fg: ev.fg || null };
+          res.stuck = { id: ev.id, msg: ev.msg, fg: ev.fg || null, seen: Array.isArray(ev.seen) ? ev.seen : [], now: ev.now || null,
+            own: r.hwpPids.slice() };
         } else if (ev.ev === 'fatal') {
           res.fatal = { code: ev.code, msg: ev.msg };
         } else if (ev.ev === 'end') {
@@ -364,16 +365,38 @@ function fgLabel(fg) {
   return fg.title ? `${fg.title} (${fg.name || 'pid ' + fg.pid})` : (fg.name || `pid ${fg.pid}`);
 }
 
-async function askPrinterStuck(left, fg) {
+// Windows of other programs that were in front while the file was printing (our own window and the Hangul doing the
+// conversion left out): atQuit = the one in front when the converter was found gone, during = the others, in the
+// order they came up. The window in front when "stuck" is reported can be an innocent one.
+function stuckWindows(stuck) {
+  const own = (stuck && stuck.own) || [];
+  const foreign = (w) => w && w.pid && w.pid !== process.pid && !own.includes(w.pid);
+  const atQuit = stuck && foreign(stuck.fg) ? stuck.fg : null;
+  const during = [];
+  for (const w of (stuck && stuck.seen) || []) {
+    if (!foreign(w) || (atQuit && w.pid === atQuit.pid) || during.some((x) => x.pid === w.pid)) continue;
+    during.push(w);
+  }
+  return { atQuit, during };
+}
+
+async function askPrinterStuck(left, stuck) {
   // HWPX2PDF_STUCK_CHOICE=saveas|stop answers without a dialog (tools/ui-test.js)
   if (/^(saveas|stop)$/.test(process.env.HWPX2PDF_STUCK_CHOICE || '')) return process.env.HWPX2PDF_STUCK_CHOICE;
-  const other = fg && fg.pid && fg.pid !== process.pid;
+  const { atQuit, during } = stuckWindows(stuck);
+  const any = !!(atQuit || during.length);
   try { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } catch (e) { /* closing */ }
   const lines = [];
-  if (other) lines.push(`맨 앞에 있던 창: ${fgLabel(fg)}`, '');
+  if (atQuit) lines.push(`변환기가 멈춘 순간 맨 앞에 있던 창: ${fgLabel(atQuit)}`);
+  if (during.length) {
+    lines.push(atQuit ? '인쇄하는 동안 맨 앞에 왔던 다른 창:' : '인쇄하는 동안 맨 앞에 왔던 다른 프로그램 창:');
+    for (const w of during) lines.push(`  · ${fgLabel(w)}`);
+  }
+  if (any) lines.push('');
   lines.push('관리자 권한으로 실행된 프로그램이나 보안 프로그램(예: AhnLab Safe Transaction)의 알림 창이 맨 앞에 있으면 ' +
-    'Hancom PDF 변환기가 PDF를 쓰지 않고 바로 끝남. 그 창을 처리하거나 닫은 뒤 「다시 시도」를 누르면 이어서 변환함.');
-  if (!other) lines.push('그런 창이 없는데도 계속되면 PC를 다시 시작한 뒤 변환.');
+    'Hancom PDF 변환기가 PDF를 쓰지 않고 바로 끝남. 그런 창을 처리하거나 닫은 뒤 「다시 시도」를 누르면 이어서 변환함. ' +
+    '잠깐 나타났다 사라진 알림 창 때문일 수도 있으므로, 그런 창이 보이지 않으면 먼저 「다시 시도」.');
+  if (!any) lines.push('그런 창이 없는데도 계속되면 PC를 다시 시작한 뒤 변환.');
   lines.push('', `「PDF로 저장하기」로 계속하면 남은 ${left}개를 변환하지만, 가로 쪽의 오른쪽 칸·그림(직인 등)이 빠질 수 있고 메모가 함께 찍힘.`);
   const r = await dialog.showMessageBox(win, {
     type: 'warning',
@@ -416,9 +439,12 @@ async function runBatch(items, opts) {
     const res = await runWorker(r);
     if (res.stuck) {
       const job = r.queue.find((j) => j.id === res.stuck.id);
-      const fgl = fgLabel(res.stuck.fg);
-      log(`Hancom PDF 변환기가 PDF를 만들지 않음: ${job ? path.basename(job.src) : ''}${fgl ? ' · 맨 앞 창: ' + fgl : ''}`, 'error');
-      const choice = r.stopped ? 'stop' : await askPrinterStuck(r.queue.length, res.stuck.fg);
+      const sw = stuckWindows(res.stuck);
+      log(`Hancom PDF 변환기가 PDF를 만들지 않음: ${job ? path.basename(job.src) : ''}`
+        + (sw.atQuit ? ` · 멈춘 순간 맨 앞 창: ${fgLabel(sw.atQuit)}` : '')
+        + (sw.during.length ? ` · 인쇄 중 맨 앞에 왔던 창: ${sw.during.map(fgLabel).join(', ')}` : '')
+        + (!sw.atQuit && !sw.during.length ? ' · 인쇄 중 맨 앞에 다른 프로그램 창 없음' : ''), 'error');
+      const choice = r.stopped ? 'stop' : await askPrinterStuck(r.queue.length, res.stuck);
       if (choice === 'retry' && !r.stopped) {
         log('다시 시도함');
         continue;                          // the stuck file is still first in the queue
