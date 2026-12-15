@@ -1,0 +1,6 @@
+node_modules/
+/data/
+/dist/
+/.build/
+src/renderer/fonts/PretendardVariable.woff2
+*.log

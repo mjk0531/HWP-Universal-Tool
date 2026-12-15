@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'">
+  <title>HWPX2PDF</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 32 32"><path d="M8 3h11l7 7v17a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="currentColor" opacity=".18"/><path d="M8 3h11l7 7v17a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M19 3v7h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><text x="16" y="23" text-anchor="middle" font-size="7.5" font-weight="800" fill="currentColor" font-family="Pretendard">PDF</text></svg>
+      </div>
+      <div class="brand-text">
+        <h1>HWPX2PDF</h1>
+        <p>한글 문서 PDF 일괄 변환 · Hancom PDF 방식</p>
+      </div>
+    </div>
+    <div class="env" id="env">
+      <span class="chip chip-wait" id="envHwp"><i></i>한글 확인 중</span>
+      <span class="chip chip-wait" id="envPrinter"><i></i>Hancom PDF 프린터 확인 중</span>
+      <button class="icon-btn" id="envRefresh" title="다시 확인"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="card files">
+      <div class="toolbar">
+        <button class="btn" id="addFiles"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>파일 추가</button>
+        <button class="btn" id="addFolder"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>폴더 추가</button>
+        <label class="check"><input type="checkbox" id="recursive"><span>하위 폴더 포함</span></label>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" id="clearDone" title="완료·건너뜀 항목을 목록에서 뺌">완료 항목 정리</button>
+        <button class="btn btn-ghost" id="clearAll">목록 비우기</button>
+      </div>
+      <div class="summary" id="summary"></div>
+      <div class="table-wrap" id="tableWrap">
+        <table class="list" id="list">
+          <colgroup><col class="c-status"><col class="c-name"><col class="c-result"><col class="c-pages"><col class="c-act"></colgroup>
+          <thead><tr><th>상태</th><th>원본 파일</th><th>PDF / 결과</th><th class="num">쪽</th><th></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div class="empty" id="empty">
+          <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M14 6h15l9 9v25a2 2 0 0 1-2 2H14a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M29 6v9h9"/><path d="M24 22v12M18 28l6 6 6-6"/></svg>
+          <strong>hwpx · hwp 파일이나 폴더를 여기에 끌어다 놓음</strong>
+          <span>또는 위의 「파일 추가」·「폴더 추가」 사용</span>
+        </div>
+      </div>
+    </section>
+
+    <aside class="side" id="side">
+      <section class="card opt">
+        <h2>변환 방식</h2>
+        <label class="radio" id="optPrinter">
+          <input type="radio" name="method" value="printer">
+          <span><b>Hancom PDF 프린터 <em class="tag">권장</em></b>
+            <small>한글의 「Hancom PDF」 프린터로 인쇄해 PDF 생성함. 가로 쪽·직인·그림까지 문서 그대로 나옴. 메모는 인쇄 안 됨.</small>
+            <small class="warn hidden" id="printerMissing">이 PC에 「Hancom PDF」 프린터가 없음. 한컴오피스 설치 상태 확인 필요.</small></span>
+        </label>
+        <label class="radio">
+          <input type="radio" name="method" value="saveas">
+          <span><b>한글 「PDF로 저장하기」</b>
+            <small>한글의 PDF 저장 기능 사용. 숨김 실행에서는 가로 쪽 오른쪽 칸·그림이 빠질 수 있고 메모가 함께 찍힘.</small></span>
+        </label>
+      </section>
+
+      <section class="card opt">
+        <h2>저장 위치</h2>
+        <label class="radio compact"><input type="radio" name="outMode" value="same"><span><b>원본 파일과 같은 폴더</b></span></label>
+        <label class="radio compact"><input type="radio" name="outMode" value="folder"><span><b>지정한 폴더</b></span></label>
+        <div class="outdir" id="outDirBox">
+          <div class="path" id="outDir" title="">폴더를 선택하지 않음</div>
+          <button class="btn btn-small" id="pickOut">찾아보기</button>
+        </div>
+        <label class="check sub" id="keepTreeBox"><input type="checkbox" id="keepTree"><span>폴더로 추가한 파일은 하위 폴더 구조 유지</span></label>
+      </section>
+
+      <section class="card opt">
+        <h2>같은 이름의 PDF가 있으면</h2>
+        <select id="conflict">
+          <option value="rename">새 이름으로 저장 (예: 문서 (1).pdf)</option>
+          <option value="overwrite">덮어쓰기</option>
+          <option value="skip">건너뛰기</option>
+        </select>
+      </section>
+
+      <section class="card opt">
+        <h2>기타</h2>
+        <label class="check"><input type="checkbox" id="openWhenDone"><span>끝나면 저장 폴더 열기</span></label>
+        <label class="inline">파일당 제한 시간 <input type="number" id="timeoutSec" min="20" max="3600" step="10"> 초</label>
+      </section>
+    </aside>
+  </main>
+
+  <div class="logdrawer hidden" id="logDrawer">
+    <div class="loghead"><b>작업 기록</b><button class="btn btn-ghost btn-small" id="logClear">지우기</button></div>
+    <pre id="log"></pre>
+  </div>
+
+  <footer class="footbar">
+    <div class="progress-area">
+      <div class="status-line"><span id="status">준비됨</span><span class="muted" id="eta"></span></div>
+      <div class="bar"><div class="fill" id="bar"></div></div>
+    </div>
+    <button class="btn btn-ghost" id="logToggle">기록</button>
+    <button class="btn btn-danger hidden" id="stop">중지</button>
+    <button class="btn btn-primary" id="start" disabled>변환 시작</button>
+  </footer>
+
+  <div class="banner hidden" id="banner">
+    <span id="bannerText"></span>
+    <button class="btn btn-small" id="bannerOpen">저장 폴더 열기</button>
+    <button class="icon-btn" id="bannerClose" title="닫기"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+
+  <div class="dropveil hidden" id="dropveil"><div>놓으면 목록에 추가함</div></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+{
+  "name": "hwpx2pdf",
+  "productName": "HWPX2PDF",
+  "version": "1.0.0",
+  "private": true,
+  "description": "hwpx/hwp 파일을 한컴오피스 한글의 Hancom PDF 방식으로 일괄 PDF 변환",
+  "author": "Bynarical",
+  "main": "src/main/index.js",
+  "scripts": {
+    "start": "electron .",
+    "assets": "node tools/copy-assets.js",
+    "postinstall": "node tools/copy-assets.js",
+    "build": "node tools/build-portable.js",
+    "test": "node tools/ui-test.js"
+  },
+  "build": {
+    "appId": "com.bynarical.hwpx2pdf",
+    "productName": "HWPX2PDF",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ]
+  },
+  "devDependencies": {
+    "electron": "^45.3.0",
+    "electron-builder": "^26.18.0",
+    "pretendard": "^1.3.9"
+  }
+}
