@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('api', {
   pickFolders: (recursive) => ipcRenderer.invoke('folders:pick', recursive),
   expandPaths: (paths, recursive) => ipcRenderer.invoke('paths:expand', paths, recursive),
   pickOutDir: (current) => ipcRenderer.invoke('outdir:pick', current),
+  pickImage: (current) => ipcRenderer.invoke('image:pick', current),
   start: (items, opts) => ipcRenderer.invoke('convert:start', items, opts),
   stop: () => ipcRenderer.invoke('convert:stop'),
   openPath: (p) => ipcRenderer.invoke('shell:open', p),

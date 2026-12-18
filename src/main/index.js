@@ -59,16 +59,114 @@ const DEFAULTS = {
   timeoutSec: 180,        // one file taking longer than this = Hangul is stuck: kill it, go on with the next
   compress: true,         // PDF: compress each PDF right after it is made (src/compress, the PDF_Tool algorithm)
   compressLevel: 'recommended',   // higher-quality | recommended | smaller-size
+  print: null,            // PDF by the Hancom PDF printer: Hangul print options, see PRINT_DEFAULTS
 };
 const LEVEL_NAMES = { 'higher-quality': '고품질', recommended: '권장', 'smaller-size': '저용량' };
+
+// Hangul's print options for the printer route (worker Set-PrintOptions). The document's own print settings (e.g. a
+// document saved with "2쪽씩 모아 찍기") are not used unless layout is "doc": by default every page becomes one PDF page.
+// Defaults = Hangul's own (GetDefault('Print'), 2026-12-18) except the layout.
+const PRINT_DEFAULTS = {
+  layout: 'single',       // single | doc | nup2 | nup3 | nup4 | nup6 | nup8 | nup9 | nup16 | auto | fit | tile | booklet
+  zoom: 200, overlap: 0,  // tile only: zoom %, overlap in mm
+  range: 'all', rangeText: '', usePageNum: false,   // custom: pages like "1-3, 5"; usePageNum = the document's page numbers
+  evenOdd: 0, reverse: false,                       // 0 all, 1 odd, 2 even
+  image: true, drawObj: true, formObj: true, clickHere: false, markPen: false, memo: false, memoContents: false,
+  revision: true, barcode: true, pronounce: false, wallPaper: false, lastBlank: false, withoutBlank: false,
+  cropMark: 0, binder: 0, color: 0,                 // color: 0 as is, 1 gray, 2 light gray
+  head: false, headL: '^c', headC: '^n', headR: '^p',
+  foot: false, footL: '^f', footC: '^t', footR: '^P쪽 중 ^p쪽',
+  // lastBlank / withoutBlank: Hangul items that changed nothing in a test with a blank last page: not in the window,
+  // always Hangul's default. wm.transparency: % (AlphaText 0 = opaque, 255 = invisible, measured). wm.washout: Hangul's
+  // "워터마크 효과" (WaterMarkEff, on by default): the mark prints at about a quarter of its strength (measured 2026-12-18:
+  // pure red at AlphaText 0 came out 248,192,192 with it, 248,0,0 without). Transparency 0 + washout = Hangul's defaults.
+  wm: { type: 'keep', text: '', font: '', size: 60, color: '#808080', transparency: 0, washout: true, angle: 45, front: false, posPage: 0,
+    image: '', effect: 0, brightness: 0, contrast: 0, fill: 6 },
+};
+const LAYOUT_NAMES = {
+  single: '한 쪽씩', doc: '문서에 저장된 인쇄 방식', nup2: '2쪽씩 모아 찍기', nup3: '3쪽씩 모아 찍기', nup4: '4쪽씩 모아 찍기',
+  nup6: '6쪽씩 모아 찍기', nup8: '8쪽씩 모아 찍기', nup9: '9쪽씩 모아 찍기', nup16: '16쪽씩 모아 찍기', auto: '자동으로 모아 찍기',
+  fit: '공급 용지에 맞추어', tile: '나눠 찍기', booklet: '소책자 모양으로 찍기',
+};
+// Hangul's PrintMethod values -> names (worker done event: pm used, docPm saved in the document)
+const PM_NAMES = ['자동 인쇄', '공급 용지에 맞추어', '나눠 찍기', '자동으로 모아 찍기', '2쪽씩 모아 찍기', '3쪽씩 모아 찍기',
+  '4쪽씩 모아 찍기', '6쪽씩 모아 찍기', '8쪽씩 모아 찍기', '9쪽씩 모아 찍기', '16쪽씩 모아 찍기', '소책자 모양으로 찍기'];
+
+function clampInt(v, lo, hi, d) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+}
+function normPrint(p) {
+  const src = p && typeof p === 'object' ? p : {};
+  const o = Object.assign({}, PRINT_DEFAULTS, src);
+  o.wm = Object.assign({}, PRINT_DEFAULTS.wm, src.wm && typeof src.wm === 'object' ? src.wm : {});
+  if (!LAYOUT_NAMES[o.layout]) o.layout = 'single';
+  o.zoom = clampInt(o.zoom, 100, 400, 200);
+  o.overlap = clampInt(o.overlap, 0, 50, 0);
+  o.range = o.range === 'custom' ? 'custom' : 'all';
+  o.rangeText = String(o.rangeText || '').replace(/[^0-9,\- ]/g, '').slice(0, 200);
+  o.evenOdd = clampInt(o.evenOdd, 0, 2, 0);
+  o.cropMark = clampInt(o.cropMark, 0, 1, 0);
+  o.binder = clampInt(o.binder, 0, 4, 0);
+  o.color = clampInt(o.color, 0, 2, 0);
+  for (const k of ['usePageNum', 'reverse', 'image', 'drawObj', 'formObj', 'clickHere', 'markPen', 'memo', 'memoContents',
+    'revision', 'barcode', 'pronounce', 'wallPaper', 'lastBlank', 'withoutBlank', 'head', 'foot']) o[k] = !!o[k];
+  for (const k of ['headL', 'headC', 'headR', 'footL', 'footC', 'footR']) o[k] = String(o[k] == null ? '' : o[k]).slice(0, 120);
+  const w = o.wm;
+  w.type = ['keep', 'text', 'image'].includes(w.type) ? w.type : 'keep';
+  w.text = String(w.text || '').slice(0, 200);
+  w.font = String(w.font || '').slice(0, 60);
+  w.size = clampInt(w.size, 25, 254, 60);
+  w.color = /^#[0-9a-f]{6}$/i.test(String(w.color)) ? String(w.color).toLowerCase() : '#808080';
+  w.transparency = clampInt(w.transparency, 0, 100, 0);
+  w.washout = w.washout !== false;
+  w.angle = clampInt(w.angle, -360, 360, 45);
+  w.front = !!w.front;
+  w.posPage = clampInt(w.posPage, 0, 1, 0);
+  w.image = String(w.image || '');
+  w.effect = clampInt(w.effect, 0, 2, 0);
+  w.brightness = clampInt(w.brightness, -100, 100, 0);
+  w.contrast = clampInt(w.contrast, -100, 100, 0);
+  w.fill = clampInt(w.fill, 0, 15, 6);
+  return o;
+}
+// what the worker reads (hwpconv.ps1 Set-PrintOptions): colour as COLORREF, flags as numbers
+function workerPrint(p) {
+  const o = normPrint(p);
+  const hex = o.wm.color.slice(1);
+  const colorref = parseInt(hex.slice(0, 2), 16) | (parseInt(hex.slice(2, 4), 16) << 8) | (parseInt(hex.slice(4, 6), 16) << 16);
+  return Object.assign({}, o, { wm: Object.assign({}, o.wm, { color: colorref, front: o.wm.front ? 1 : 0, washout: o.wm.washout ? 1 : 0 }) });
+}
+// one line for the log: what differs from the defaults
+function printSummary(p) {
+  const o = normPrint(p);
+  const d = PRINT_DEFAULTS;
+  const parts = [LAYOUT_NAMES[o.layout] + (o.layout === 'tile' ? ` ${o.zoom}%` : '')];
+  if (o.range === 'custom' && o.rangeText.trim()) parts.push(`범위 ${o.rangeText.trim()}${o.usePageNum ? ' (문서 쪽 번호)' : ''}`);
+  if (o.evenOdd) parts.push(o.evenOdd === 1 ? '홀수 쪽' : '짝수 쪽');
+  if (o.reverse) parts.push('역순');
+  if (o.color) parts.push(o.color === 1 ? '회색조' : '연한 회색');
+  const objs = ['image', 'drawObj', 'formObj', 'clickHere', 'markPen', 'memo', 'memoContents', 'revision', 'barcode', 'pronounce', 'wallPaper', 'lastBlank', 'withoutBlank']
+    .filter((k) => o[k] !== d[k]).length;
+  if (objs) parts.push(`개체·쪽 선택 ${objs}개 변경`);
+  if (o.cropMark) parts.push('편집 용지 표시');
+  if (o.binder) parts.push('바인더 구멍');
+  if (o.head) parts.push('머리말 자동');
+  if (o.foot) parts.push('꼬리말 자동');
+  if (o.wm.type !== 'keep') parts.push(o.wm.type === 'text' ? '글자 워터마크' : '그림 워터마크');
+  return parts.join(', ');
+}
 
 function readSettings() {
   let s = {};
   if (SETTINGS) { try { s = JSON.parse(fs.readFileSync(SETTINGS, 'utf8')); } catch (e) { s = {}; } }
-  return Object.assign({}, DEFAULTS, s);
+  const r = Object.assign({}, DEFAULTS, s);
+  r.print = normPrint(r.print);
+  return r;
 }
 function writeSettings(patch) {
   const s = Object.assign(readSettings(), patch || {});
+  s.print = normPrint(s.print);
   if (!SETTINGS) return s;
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -279,11 +377,17 @@ function runWorker(r) {
     fs.writeFileSync(jobFile, JSON.stringify(r.queue.map((j) => ({ id: j.id, src: j.src, dst: j.dst }))), 'utf8');
     const res = { fatal: null, inFlight: null, timedOut: false, progressed: 0, ended: false, stuck: null };
     try { fs.rmSync(path.join(r.workDir, 'stop'), { force: true }); } catch (e) { /* none */ }
+    const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', WORKER,
+      '-JobFile', jobFile, '-WorkDir', r.workDir, '-Target', r.opts.target, '-Method', r.opts.method === 'saveas' ? 'saveas' : 'printer'];
+    if (r.opts.target === 'pdf') {
+      // printer: all of it; "PDF로 저장하기": the page layout only (the worker writes it into the document's print info)
+      const printFile = path.join(r.workDir, 'print.json');
+      fs.writeFileSync(printFile, JSON.stringify(workerPrint(r.opts.print)), 'utf8');
+      args.push('-PrintFile', printFile);
+    }
     let proc;
     try {
-      proc = spawn(POWERSHELL, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', WORKER,
-        '-JobFile', jobFile, '-WorkDir', r.workDir, '-Target', r.opts.target, '-Method', r.opts.method === 'saveas' ? 'saveas' : 'printer'],
-      { windowsHide: true, cwd: r.workDir });
+      proc = spawn(POWERSHELL, args, { windowsHide: true, cwd: r.workDir });
     } catch (e) {
       res.fatal = { code: 'spawn', msg: e.message };
       return resolve(res);
@@ -334,6 +438,13 @@ function runWorker(r) {
           send({ type: 'done', id: ev.id, pages: ev.pages, bytes: ev.bytes, ms: ev.ms, dst: job ? job.dst : '', target: r.opts.target,
             pages2: ev.pages2, same: ev.same });
           r.done.push(job ? job.dst : '');
+          // printer route: the document's own print method, when it is not the plain one (e.g. saved with 모아 찍기)
+          if (ev.docPm > 0 && job) {
+            const docName = PM_NAMES[ev.docPm] || `인쇄 방식 ${ev.docPm}`;
+            log(ev.pm === ev.docPm
+              ? `문서에 저장된 인쇄 방식 「${docName}」 그대로 인쇄함: ${path.basename(job.src)}`
+              : `문서에 저장된 인쇄 방식 「${docName}」 대신 「${PM_NAMES[ev.pm] || ev.pm}」로 인쇄함: ${path.basename(job.src)}`);
+          }
           if (ev.same === false || (ev.pages2 != null && ev.pages2 !== ev.pages)) {
             r.differ++;
             log(`저장한 파일을 다시 열어 보니 원본과 다름 (쪽 ${ev.pages} → ${ev.pages2}${ev.same === false ? ', 글자 다름' : ''}): ${job ? path.basename(job.dst) : ev.id}`, 'warn');
@@ -350,6 +461,8 @@ function runWorker(r) {
           r.current = null;
           res.stuck = { id: ev.id, msg: ev.msg, fg: ev.fg || null, seen: Array.isArray(ev.seen) ? ev.seen : [], now: ev.now || null,
             own: r.hwpPids.slice() };
+        } else if (ev.ev === 'warn') {
+          log(`인쇄 설정 일부를 적용하지 못함: ${ev.msg || ''}`, 'warn');
         } else if (ev.ev === 'fatal') {
           res.fatal = { code: ev.code, msg: ev.msg };
         } else if (ev.ev === 'end') {
@@ -450,7 +563,7 @@ async function runBatch(items, opts) {
   }
   log(`변환 시작: ${TARGETS[opts.target].label}로 ${r.queue.length}개 (건너뜀 ${r.skipped}개)`
     + (opts.target === 'pdf'
-      ? `, 방식 ${opts.method === 'saveas' ? '한글 PDF로 저장' : 'Hancom PDF 프린터'}, 압축 ${opts.compress ? LEVEL_NAMES[opts.compressLevel] || '권장' : '안 함'}`
+      ? `, 방식 ${opts.method === 'saveas' ? `한글 PDF로 저장 (쪽 배치: ${LAYOUT_NAMES[normPrint(opts.print).layout]})` : `Hancom PDF 프린터 (인쇄: ${printSummary(opts.print)})`}, 압축 ${opts.compress ? LEVEL_NAMES[opts.compressLevel] || '권장' : '안 함'}`
       : ', 한글 「다른 이름으로 저장하기」 후 다시 열어 확인'));
   send({ type: 'batch-start', total: plan.length, queued: r.queue.length });
 
@@ -471,7 +584,7 @@ async function runBatch(items, opts) {
       if (choice === 'saveas' && !r.stopped) {
         r.opts = Object.assign({}, r.opts, { method: 'saveas' });
         send({ type: 'method', method: 'saveas' });
-        log('남은 파일은 「PDF로 저장하기」 방식으로 변환함', 'warn');
+        log('남은 파일은 「PDF로 저장하기」 방식으로 변환함 (인쇄 설정은 쪽 배치만 적용됨)', 'warn');
         continue;                          // the stuck file is still first in the queue
       }
       if (job) { send({ type: 'fail', id: job.id, code: 'printer', msg: res.stuck.msg }); r.failed++; }
@@ -554,10 +667,18 @@ ipcMain.handle('outdir:pick', async (_e, current) => {
   });
   return r.canceled ? null : r.filePaths[0];
 });
+ipcMain.handle('image:pick', async (_e, current) => {
+  const r = await dialog.showOpenDialog(win, {
+    title: '워터마크로 넣을 그림 선택', defaultPath: current || undefined, properties: ['openFile'],
+    filters: [{ name: '그림 (*.png, *.jpg, *.bmp, *.gif)', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'gif'] }],
+  });
+  return r.canceled ? null : r.filePaths[0];
+});
 
 ipcMain.handle('convert:start', async (_e, items, opts) => {
   if (run) return { ok: false, error: 'busy' };
   const o = Object.assign(readSettings(), opts || {});
+  o.print = normPrint(o.print);
   if (o.outMode === 'folder') {
     if (!o.outDir) return { ok: false, error: 'nooutdir' };
     try { fs.mkdirSync(o.outDir, { recursive: true }); } catch (e) { return { ok: false, error: 'outdir', msg: e.message }; }

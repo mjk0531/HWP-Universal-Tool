@@ -1,8 +1,10 @@
 // End-to-end test: launches the app (dev Electron or a packaged exe) with a debugging port and a throwaway data
 // folder, drops a folder of sample hwpx files on the window, converts them for real through Hangul and checks the
-// PDFs, then the "same name" policies, stop, the SaveAs method and a broken file, then hwpx -> hwp -> hwpx with
+// PDFs, the print options (a sample saved with "2쪽씩 모아 찍기": one page per page by default, layouts, range,
+// footer, watermark, nothing to print, SaveAs), then the "same name" policies, stop, the SaveAs method and a broken file, then hwpx -> hwp -> hwpx with
 // Hangul's "save as" (results opened again, sources never overwritten). Saves screenshots.
 //   node tools/ui-test.js --src <folder with 4+ .hwpx samples> [--exe "dist/.../HWPUniversalTool.exe"] [--out C:/Temp/hwput_ui]
+//     [--print-src <a .hwpx with 4+ pages for the print options; default: the longest sample>]
 // Samples are not in the repo (real documents); files named like 근태기록부/인건비 are used as the landscape cases.
 // Everything it writes goes under --out (outside %TEMP%, like a user's own folders).
 // With the Hancom PDF printer broken (see README), set HWPUT_STUCK_CHOICE=saveas to answer the app's question.
@@ -17,6 +19,7 @@ const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] :
 const OUT = path.resolve(opt('--out', fs.existsSync('D:\\Temp') ? 'D:/Temp/hwput_ui' : 'C:/Temp/hwput_ui'));
 const EXE = opt('--exe', null);
 const SRC = opt('--src', process.env.HWPUT_SAMPLES || '');
+const PRINT_SRC = opt('--print-src', process.env.HWPUT_PRINT_SAMPLE || '');
 const PORT = 9353;
 const SHOTS = path.join(OUT, 'shots' + (EXE ? '-exe' : ''));
 const DATA = path.join(OUT, 'data' + (EXE ? '-exe' : ''));
@@ -69,6 +72,42 @@ const tempLeftovers = () => fs.readdirSync(process.env.TEMP).filter((n) => /^\$t
 const isPdf = (p) => {
   try { const b = fs.readFileSync(p); return b.slice(0, 5).toString() === '%PDF-' && b.slice(-2048).toString('latin1').includes('%%EOF'); } catch (e) { return false; }
 };
+// PDF pages (count, sizes, text) with the app's own mupdf
+let mupdfMod = null;
+async function pdfInfo(p) {
+  if (!mupdfMod) mupdfMod = await import(require('url').pathToFileURL(path.join(ROOT, 'node_modules', 'mupdf', 'dist', 'mupdf.js')).href);
+  const doc = mupdfMod.Document.openDocument(fs.readFileSync(p), 'application/pdf');
+  const n = doc.countPages();
+  const sizes = [];
+  for (let i = 0; i < n; i++) { const b = doc.loadPage(i).getBounds(); sizes.push([Math.round(b[2] - b[0]), Math.round(b[3] - b[1])]); }
+  // pixels of page i that are clearly red (r well above g and b), at half size: a red watermark is drawn as a picture
+  const red = (i) => {
+    const px = doc.loadPage(i).toPixmap(mupdfMod.Matrix.scale(0.5, 0.5), mupdfMod.ColorSpace.DeviceRGB, false, true).getPixels();
+    let c = 0;
+    for (let k = 0; k < px.length; k += 3) if (px[k] - px[k + 1] > 60 && px[k] - px[k + 2] > 60) c++;
+    return c;
+  };
+  return { n, sizes, red, text: (i) => doc.loadPage(i).toStructuredText('preserve-whitespace').asText() };
+}
+// a copy of a sample whose own print settings say "2쪽씩 모아 찍기" (hwpx settings.xml PrintInfo/PrintMethod 4), like
+// the documents that came out 2 pages per PDF page before 2.1.0
+function saveWithPrintMethod(file, pm) {
+  const script = `$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$z = [System.IO.Compression.ZipFile]::Open($env:HWPUT_PATCH, 'Update')
+$e = $z.GetEntry('settings.xml')
+$r = New-Object System.IO.StreamReader($e.Open(), $utf8); $t = $r.ReadToEnd(); $r.Close(); $e.Delete()
+if ($t -notmatch 'xmlns:config=') { $t = $t -replace '<ha:HWPApplicationSetting ', '<ha:HWPApplicationSetting xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" ' }
+$t = [regex]::Replace($t, '<config:config-item-set name="PrintInfo">.*?</config:config-item-set>', '')
+$t = $t.Replace('</ha:HWPApplicationSetting>', '<config:config-item-set name="PrintInfo"><config:config-item name="PrintMethod" type="short">${pm}</config:config-item><config:config-item name="ZoomX" type="short">100</config:config-item><config:config-item name="ZoomY" type="short">100</config:config-item></config:config-item-set></ha:HWPApplicationSetting>')
+$w = New-Object System.IO.StreamWriter($z.CreateEntry('settings.xml').Open(), $utf8); $w.Write($t); $w.Close(); $z.Dispose()
+'ok'`;
+  const r = require('child_process').spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    { encoding: 'utf8', env: Object.assign({}, process.env, { HWPUT_PATCH: file }) });
+  if (!/ok/.test(r.stdout)) throw new Error('could not write the print method into ' + file + ': ' + r.stderr);
+}
+
 async function runAndWait(sec) {
   await click('#start');
   await waitFor(`${H}.running()`, 20, 'run started');
@@ -175,8 +214,12 @@ async function main() {
     results.printerRoute = (await ev("document.getElementById('log').textContent")).includes('방식으로 변환함')
       ? 'printer made no PDF -> SaveAs fallback' : 'Hancom PDF printer';
     await shot('03_done');
+    await printOptionTests(done, inputs);
 
     // ---- 3. same names again: "rename" makes "<name> (1).pdf"
+    await ev(`${H}.save({ outMode: 'folder', outDir: ${JSON.stringify(PDFOUT)}, conflict: 'rename', compress: true })`);
+    await click('#clearAll');
+    await ev(`${H}.add(${JSON.stringify([IN])}, true)`);
     await ev(`(() => { document.querySelectorAll('button[data-act="retry"]').forEach((b) => b.click()); return true; })()`);
     await runAndWait(600);
     list = await items();
@@ -233,7 +276,7 @@ async function main() {
     const hidden = (id) => `document.getElementById('${id}').classList.contains('hidden')`;
     await click('#clearAll');
     await click('input[name="target"][value="hwp"]');
-    check('PDF options hidden for HWP', await ev(`${hidden('pdfMethodCard')} && ${hidden('pdfCompressCard')} && ${hidden('envPrinter')}`));
+    check('PDF options hidden for HWP', await ev(`${hidden('pdfMethodCard')} && ${hidden('pdfPrintCard')} && ${hidden('pdfCompressCard')} && ${hidden('envPrinter')}`));
     await ev(`${H}.save({ outMode: 'folder', outDir: ${JSON.stringify(HWPOUT)}, conflict: 'rename' })`);
     await ev(`${H}.add(${JSON.stringify([IN])}, true)`);
     const startText = await ev("document.getElementById('start').textContent");
@@ -302,5 +345,89 @@ async function main() {
   }
 }
 function baseName(p) { return String(p || '').split(/[\\/]/).pop(); }
+
+// ---- 2b. print options: a document saved with "2쪽씩 모아 찍기" through the Hancom PDF printer (and SaveAs)
+async function printOptionTests(done, inputs) {
+  const PRIN = path.join(OUT, '인쇄 설정');
+  const PROUT = path.join(OUT, '인쇄 설정 출력');
+  fs.mkdirSync(PRIN, { recursive: true });
+  // --print-src <hwpx with 4+ pages> (or HWPUT_PRINT_SAMPLE), else the longest of the samples
+  const multi = done.slice().sort((a, b) => b.pages - a.pages)[0];
+  const src = PRINT_SRC && fs.existsSync(PRINT_SRC) ? PRINT_SRC : multi && inputs.find((p) => path.basename(p) === multi.name);
+  if (!src || (src !== PRINT_SRC && multi.pages < 4)) { check('print options: a sample with 4+ pages', false, multi); return; }
+  const twoUp = path.join(PRIN, '모아찍기 문서.hwpx');
+  fs.copyFileSync(src, twoUp);
+  saveWithPrintMethod(twoUp, 4);
+  log('print options on', baseName(src), 'saved as 2-up');
+  const hidden = (id) => `document.getElementById('${id}').classList.contains('hidden')`;
+  check('print card shown for PDF', await ev(`!${hidden('pdfPrintCard')} && ${hidden('prSaveasNote')}`));
+  await ev(`${H}.save({ outMode: 'folder', outDir: ${JSON.stringify(PROUT)}, conflict: 'overwrite', compress: false, method: 'printer' })`);
+  const logText = () => ev("document.getElementById('log').textContent");
+  const convert = async (print, wm, sec) => {
+    await ev(`${H}.resetPrint()`);
+    if (print || wm) await ev(`${H}.savePrint(${JSON.stringify(print || {})}, ${JSON.stringify(wm || null)})`);
+    await click('#clearAll');
+    await ev(`${H}.add(${JSON.stringify([twoUp])}, false)`);
+    await runAndWait(sec || 240);
+    return (await items())[0];
+  };
+  const keep = (it, name) => { const p = path.join(PROUT, name); fs.copyFileSync(it.dst, p); return p; };
+
+  // default: one page per page although the document says 2 per sheet
+  let it = await convert(null);
+  const n = it.pages || 0;   // the document's page count as Hangul reports it
+  const single = it.status === 'done' ? await pdfInfo(keep(it, 'single.pdf')) : null;
+  check('print default = one page per page', single && single.n === n, { status: it.status, code: it.code, pdfPages: single && single.n, docPages: n });
+  check('log names the document\'s own 2-up setting', /「2쪽씩 모아 찍기」 대신/.test(await logText()));
+  // the document's own setting
+  it = await convert({ layout: 'doc' });
+  let info = it.status === 'done' ? await pdfInfo(it.dst) : null;
+  check('layout "doc" keeps 2 per sheet', info && info.n === Math.ceil(n / 2) && info.sizes[0][0] > info.sizes[0][1], { status: it.status, pdfPages: info && info.n, sizes: info && info.sizes.slice(0, 2) });
+  // 4 per sheet
+  it = await convert({ layout: 'nup4' });
+  info = it.status === 'done' ? await pdfInfo(it.dst) : null;
+  check('layout nup4', info && info.n === Math.ceil(n / 4), { status: it.status, pdfPages: info && info.n });
+  // pages 2-3, reversed, grey (grey printing splits the text runs differently: compare the glyphs, not their order)
+  it = await convert({ range: 'custom', rangeText: '2-3', reverse: true, color: 1 });
+  info = it.status === 'done' ? await pdfInfo(it.dst) : null;
+  const sig = (s) => s.replace(/\s+/g, '').split('').sort().join('');
+  check('range 2-3 reversed', info && single && info.n === 2 && sig(info.text(0)) === sig(single.text(2)) && sig(info.text(1)) === sig(single.text(1)),
+    { status: it.status, pdfPages: info && info.n });
+  // automatic footer: ^f is the source's name, not the copy the worker prints
+  it = await convert({ foot: true, footL: '^f', footC: '', footR: '^P쪽 중 ^p쪽' });
+  info = it.status === 'done' ? await pdfInfo(it.dst) : null;
+  const t0 = info ? info.text(0) : '';
+  check('auto footer prints the source name and page count', info && info.n === n && t0.includes('모아찍기 문서.hwpx') && !/hwput_/.test(t0) && t0.includes(`${n}쪽 중 1쪽`),
+    t0.split('\n').filter((l) => /hwpx|쪽 중/.test(l)));
+  // text watermark, "watermark effect" off: the colour as chosen (with Hangul's effect on it prints at about a quarter
+  // of its strength, too pale for this red test)
+  it = await convert(null, { type: 'text', text: 'E2E 워터마크', size: 50, color: '#d02020', transparency: 40, angle: 30, washout: false });
+  info = it.status === 'done' ? await pdfInfo(it.dst) : null;
+  const redWm = info ? info.red(0) : 0;
+  const redPlain = single ? single.red(0) : 0;
+  check('text watermark (red pixels on page 1)', info && info.n === n && redWm > redPlain + 300, { status: it.status, pdfPages: info && info.n, redWm, redPlain });
+  await ev("(() => { document.querySelectorAll('.pr-sec').forEach((d) => { d.open = true; }); document.getElementById('side').scrollTop = document.getElementById('pdfPrintCard').offsetTop - 10; return true; })()");
+  await shot('03b_print_options');
+  await ev("(() => { document.querySelectorAll('.pr-sec').forEach((d) => { d.open = false; }); document.getElementById('side').scrollTop = 0; return true; })()");
+  // nothing to print: page 1 and even pages only -> its own message, no "converter stuck" question
+  const tNo = Date.now();
+  it = await convert({ range: 'custom', rangeText: '1', evenOdd: 2 }, null, 120);
+  check('no matching page -> "nopages"', it.status === 'fail' && it.code === 'nopages', { status: it.status, code: it.code, sec: (Date.now() - tNo) / 1000 });
+  // SaveAs: the layout goes in through the document's print info
+  await ev(`${H}.save({ method: 'saveas' })`);
+  check('SaveAs: note shown, other sections off', await ev(`!${hidden('prSaveasNote')} && document.getElementById('prSecRange').classList.contains('off')`));
+  it = await convert(null);
+  info = it.status === 'done' ? await pdfInfo(it.dst) : null;
+  check('SaveAs default = one page per page', info && info.n === n, { status: it.status, pdfPages: info && info.n });
+  it = await convert({ layout: 'nup4' });
+  info = it.status === 'done' ? await pdfInfo(it.dst) : null;
+  check('SaveAs nup4', info && info.n === Math.ceil(n / 4), { status: it.status, pdfPages: info && info.n });
+  // back to the defaults for the rest of the test
+  await ev(`${H}.resetPrint()`);
+  await ev(`${H}.save({ method: 'printer', compress: true })`);
+  const q = require('child_process').spawnSync('powershell', ['-NoProfile', '-Command',
+    "@(Get-PrintJob -PrinterName 'Hancom PDF' | Where-Object { $_.DocumentName -like 'hwput_*' }).Count"], { encoding: 'utf8' });
+  check('print options: no print jobs left', q.stdout.trim() === '0', q.stdout.trim());
+}
 
 main().catch((e) => { console.error(e); process.exitCode = 1; });

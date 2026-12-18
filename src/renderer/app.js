@@ -8,6 +8,7 @@ const ERR = {
   open: '한글에서 문서를 열 수 없음 (손상되었거나 암호가 걸린 문서일 수 있음)',
   print: 'PDF 인쇄·저장 명령이 실패함',
   nopdf: 'PDF가 만들어지지 않음',
+  nopages: '인쇄 설정의 쪽 범위·홀짝 조건에 맞는 쪽이 없어 PDF를 만들지 않음',
   dst: '저장 폴더를 만들 수 없음',
   save: '한글이 이 형식으로 저장하지 못함 (배포용 문서·암호가 걸린 문서일 수 있음)',
   verify: '저장한 파일을 한글에서 다시 열 수 없음',
@@ -25,7 +26,7 @@ const STATUS = {
   wait: ['대기', 'pill-wait'], run: ['변환 중', 'pill-run'], done: ['완료', 'pill-done'], fail: ['실패', 'pill-fail'], skip: ['건너뜀', 'pill-skip'],
 };
 const TARGET = {
-  pdf: { label: 'PDF', ext: '.pdf', hint: 'hwp·hwpx 문서를 PDF로 만듦. 변환 방식과 압축은 아래에서 선택.' },
+  pdf: { label: 'PDF', ext: '.pdf', hint: 'hwp·hwpx 문서를 PDF로 만듦. 변환 방식·인쇄 설정·압축은 아래에서 선택.' },
   hwp: { label: 'HWP', ext: '.hwp', hint: 'hwpx 문서를 한글 기본 형식(.hwp)으로 저장함. 이미 hwp인 파일은 건너뜀. 저장한 파일을 다시 열어 쪽수·글자가 원본과 같은지 확인함.' },
   hwpx: { label: 'HWPX', ext: '.hwpx', hint: 'hwp 문서를 개방형 형식(.hwpx)으로 저장함. 이미 hwpx인 파일은 건너뜀. 저장한 파일을 다시 열어 쪽수·글자가 원본과 같은지 확인함.' },
 };
@@ -226,6 +227,98 @@ function applySettings() {
   const folder = settings.outMode === 'folder';
   $('outDirBox').classList.toggle('off', !folder);
   $('keepTreeBox').classList.toggle('off', !folder);
+  $('pdfPrintCard').classList.toggle('hidden', t !== 'pdf');
+  applyPrint();
+}
+
+// ---------------------------------------------------------------- print options (Hancom PDF printer route)
+// The main process keeps the defaults (PRINT_DEFAULTS) and normalises what is saved; this mirrors only what the
+// badges compare against.
+const PR_FLAG_DEFAULTS = { image: true, drawObj: true, formObj: true, clickHere: false, markPen: false, revision: true, memo: false,
+  memoContents: false, barcode: true, pronounce: false, wallPaper: false };
+const LAYOUT_HINT = {
+  single: '원본 1쪽을 PDF 1쪽으로 만듦. 문서에 모아 찍기 같은 인쇄 방식이 저장되어 있어도 따르지 않음.',
+  doc: '문서마다 저장된 인쇄 방식(모아 찍기 등)과 배율을 그대로 씀. 한글에서 그 문서를 인쇄할 때와 같은 배치.',
+  auto: '쪽 크기를 프린터 용지(보통 A4)와 비교해 한 장에 들어가는 만큼 모아 찍음.',
+  fit: '모든 쪽을 프린터 용지(보통 A4) 크기에 맞춰 늘리거나 줄임.',
+  tile: '쪽을 확대해 여러 장에 나눠 찍음. 큰 표·도면을 이어 붙여 볼 때 사용.',
+  booklet: '반으로 접으면 소책자가 되도록 두 쪽씩 순서를 바꿔 한 장에 배치함.',
+};
+function nupHint(n) { return `프린터 용지(보통 A4) 한 장에 원본 ${n}쪽을 줄여 배치함.`; }
+function pr() { return settings.print || {}; }
+function wmOf() { return pr().wm || {}; }
+
+function applyPrint() {
+  const p = pr();
+  const w = wmOf();
+  if (!p.layout) return;
+  const saveas = effectiveMethod() === 'saveas';
+  $('prSaveasNote').classList.toggle('hidden', !saveas);
+  for (const sec of document.querySelectorAll('.pr-sec')) sec.classList.toggle('off', saveas);   // layout only for SaveAs
+  $('prLayout').value = p.layout;
+  const nup = /^nup(\d+)$/.exec(p.layout);
+  $('prLayoutHint').textContent = nup ? nupHint(nup[1]) : LAYOUT_HINT[p.layout] || '';
+  $('prTileBox').classList.toggle('hidden', p.layout !== 'tile');
+  $('prZoom').value = p.zoom;
+  $('prOverlap').value = p.overlap;
+  for (const r of document.querySelectorAll('input[name="prRange"]')) r.checked = r.value === p.range;
+  $('prRangeBox').classList.toggle('off', p.range !== 'custom');
+  if (document.activeElement !== $('prRangeText')) $('prRangeText').value = p.rangeText || '';
+  $('prUsePageNum').checked = !!p.usePageNum;
+  $('prEvenOdd').value = String(p.evenOdd);
+  $('prReverse').checked = !!p.reverse;
+  for (const c of document.querySelectorAll('input[data-pr]')) c.checked = !!p[c.dataset.pr];
+  $('prColor').value = String(p.color);
+  $('prCropMark').value = String(p.cropMark);
+  $('prBinder').value = String(p.binder);
+  $('prHead').checked = !!p.head;
+  $('prFoot').checked = !!p.foot;
+  $('prHeadBox').classList.toggle('off', !p.head);
+  $('prFootBox').classList.toggle('off', !p.foot);
+  for (const t of document.querySelectorAll('input[data-prt]')) if (document.activeElement !== t) t.value = p[t.dataset.prt] || '';
+  $('prWmType').value = w.type;
+  $('prWmText').classList.toggle('hidden', w.type !== 'text');
+  $('prWmImage').classList.toggle('hidden', w.type !== 'image');
+  $('prWmCommon').classList.toggle('hidden', w.type === 'keep');
+  if (document.activeElement !== $('prWmString')) $('prWmString').value = w.text || '';
+  if (document.activeElement !== $('prWmFont')) $('prWmFont').value = w.font || '';
+  $('prWmSize').value = w.size;
+  $('prWmColor').value = w.color;
+  $('prWmAngle').value = w.angle;
+  $('prWmImagePath').textContent = w.image || '그림을 선택하지 않음';
+  $('prWmImagePath').title = w.image || '';
+  $('prWmEffect').value = String(w.effect);
+  $('prWmFill').value = String(w.fill);
+  $('prWmBright').value = w.brightness;
+  $('prWmContrast').value = w.contrast;
+  $('prWmAlpha').value = w.transparency;
+  $('prWmPos').value = String(w.posPage);
+  $('prWmFront').checked = !!w.front;
+  $('prWmWashout').checked = w.washout !== false;
+  // badges: how many choices of a folded section differ from the defaults
+  const nRange = (p.range === 'custom' && String(p.rangeText || '').trim() ? 1 : 0) + (p.evenOdd ? 1 : 0) + (p.reverse ? 1 : 0);
+  const nObj = Object.keys(PR_FLAG_DEFAULTS).filter((k) => !!p[k] !== PR_FLAG_DEFAULTS[k]).length
+    + (p.color ? 1 : 0) + (p.cropMark ? 1 : 0) + (p.binder ? 1 : 0);
+  const nHf = (p.head ? 1 : 0) + (p.foot ? 1 : 0);
+  $('prBadgeRange').textContent = nRange ? `${nRange}개 변경` : '';
+  $('prBadgeObj').textContent = nObj ? `${nObj}개 변경` : '';
+  $('prBadgeHf').textContent = nHf ? '사용' : '';
+  $('prBadgeWm').textContent = w.type === 'text' ? '글자' : w.type === 'image' ? '그림' : '';
+}
+
+async function savePrint(patch, wmPatch) {
+  const next = patch === null ? {} : Object.assign({}, pr(), patch || {});
+  if (patch !== null) next.wm = Object.assign({}, wmOf(), wmPatch || {});
+  settings.print = next;
+  applyPrint();
+  try {
+    const s = await bridge.setSettings({ print: next });
+    if (s && s.print) { settings.print = s.print; applyPrint(); }   // normalised (and the defaults after 기본값으로)
+  } catch (e) { /* not fatal */ }
+}
+function numVal(el, lo, hi, d) {
+  const n = Math.round(Number(el.value));
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
 }
 async function save(patch) {
   Object.assign(settings, patch);
@@ -301,6 +394,7 @@ async function start() {
     target: curTarget(), method: effectiveMethod(), outMode: settings.outMode, outDir: settings.outDir, keepTree: !!settings.keepTree,
     conflict: settings.conflict, openWhenDone: !!settings.openWhenDone, timeoutSec: Number(settings.timeoutSec) || 180,
     compress: settings.compress !== false, compressLevel: settings.compressLevel || 'recommended',
+    print: settings.print || null,
   };
   const r = await bridge.start(todo.map((i) => ({ id: i.id, path: i.path, root: i.root })), opts);
   if (!r || !r.ok) {
@@ -497,6 +591,56 @@ $('timeoutSec').addEventListener('change', (e) => {
   const v = Math.min(3600, Math.max(20, Math.round(Number(e.target.value) || 180)));
   save({ timeoutSec: v });
 });
+// print options
+$('prReset').addEventListener('click', () => savePrint(null));
+$('prLayout').addEventListener('change', (e) => savePrint({ layout: e.target.value }));
+$('prZoom').addEventListener('change', (e) => savePrint({ zoom: numVal(e.target, 100, 400, 200) }));
+$('prOverlap').addEventListener('change', (e) => savePrint({ overlap: numVal(e.target, 0, 50, 0) }));
+for (const r of document.querySelectorAll('input[name="prRange"]')) {
+  r.addEventListener('change', (e) => {
+    savePrint({ range: e.target.value });
+    if (e.target.value === 'custom') $('prRangeText').focus();
+  });
+}
+$('prRangeText').addEventListener('input', (e) => {
+  // digits, "-", "," and spaces only (Hangul's own page range syntax)
+  const v = e.target.value.replace(/[^0-9,\- ]/g, '');
+  if (v !== e.target.value) e.target.value = v;
+});
+$('prRangeText').addEventListener('change', (e) => savePrint({ rangeText: e.target.value.trim(), range: 'custom' }));
+$('prUsePageNum').addEventListener('change', (e) => savePrint({ usePageNum: e.target.checked }));
+$('prEvenOdd').addEventListener('change', (e) => savePrint({ evenOdd: Number(e.target.value) }));
+$('prReverse').addEventListener('change', (e) => savePrint({ reverse: e.target.checked }));
+for (const c of document.querySelectorAll('input[data-pr]')) c.addEventListener('change', (e) => savePrint({ [e.target.dataset.pr]: e.target.checked }));
+$('prColor').addEventListener('change', (e) => savePrint({ color: Number(e.target.value) }));
+$('prCropMark').addEventListener('change', (e) => savePrint({ cropMark: Number(e.target.value) }));
+$('prBinder').addEventListener('change', (e) => savePrint({ binder: Number(e.target.value) }));
+$('prHead').addEventListener('change', (e) => savePrint({ head: e.target.checked }));
+$('prFoot').addEventListener('change', (e) => savePrint({ foot: e.target.checked }));
+for (const t of document.querySelectorAll('input[data-prt]')) t.addEventListener('change', (e) => savePrint({ [e.target.dataset.prt]: e.target.value }));
+$('prWmType').addEventListener('change', async (e) => {
+  await savePrint({}, { type: e.target.value });
+  if (e.target.value === 'image' && !wmOf().image) $('prWmPick').click();
+  if (e.target.value === 'text' && !wmOf().text) $('prWmString').focus();
+});
+$('prWmString').addEventListener('change', (e) => savePrint({}, { text: e.target.value }));
+$('prWmFont').addEventListener('change', (e) => savePrint({}, { font: e.target.value.trim() }));
+$('prWmSize').addEventListener('change', (e) => savePrint({}, { size: numVal(e.target, 25, 254, 60) }));
+$('prWmColor').addEventListener('change', (e) => savePrint({}, { color: e.target.value }));
+$('prWmAngle').addEventListener('change', (e) => savePrint({}, { angle: numVal(e.target, -360, 360, 45) }));
+$('prWmPick').addEventListener('click', async () => {
+  const p = await bridge.pickImage(wmOf().image || '');
+  if (p) savePrint({}, { image: p, type: 'image' });
+});
+$('prWmEffect').addEventListener('change', (e) => savePrint({}, { effect: Number(e.target.value) }));
+$('prWmFill').addEventListener('change', (e) => savePrint({}, { fill: Number(e.target.value) }));
+$('prWmBright').addEventListener('change', (e) => savePrint({}, { brightness: numVal(e.target, -100, 100, 0) }));
+$('prWmContrast').addEventListener('change', (e) => savePrint({}, { contrast: numVal(e.target, -100, 100, 0) }));
+$('prWmAlpha').addEventListener('change', (e) => savePrint({}, { transparency: numVal(e.target, 0, 100, 0) }));
+$('prWmWashout').addEventListener('change', (e) => savePrint({}, { washout: e.target.checked }));
+$('prWmPos').addEventListener('change', (e) => savePrint({}, { posPage: Number(e.target.value) }));
+$('prWmFront').addEventListener('change', (e) => savePrint({}, { front: e.target.checked }));
+
 $('logToggle').addEventListener('click', () => $('logDrawer').classList.toggle('hidden'));
 $('logClear').addEventListener('click', () => { $('log').textContent = ''; });
 $('bannerClose').addEventListener('click', hideBanner);
@@ -578,6 +722,8 @@ window.__hwput = {
   running: () => running,
   start,
   save,
+  savePrint: (p, w) => savePrint(p || {}, w),
+  resetPrint: () => savePrint(null),
   setTarget,
   settings: () => Object.assign({}, settings),
   env: () => env,

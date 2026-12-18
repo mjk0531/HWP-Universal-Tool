@@ -1,7 +1,7 @@
 {
   "name": "hwp-universal-tool",
   "productName": "HWP Universal Tool",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "license": "AGPL-3.0-or-later",
   "description": "한컴오피스 한글로 hwp·hwpx 문서를 일괄 변환 (PDF는 Hancom PDF 방식, HWP ↔ HWPX는 한글 다른 이름으로 저장)",

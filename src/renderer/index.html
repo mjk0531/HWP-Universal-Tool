@@ -75,6 +75,142 @@
         </label>
       </section>
 
+      <section class="card opt" id="pdfPrintCard">
+        <h2 class="h2row">인쇄 설정 <button class="linkbtn" id="prReset" title="모든 인쇄 설정을 처음 값으로 되돌림">기본값으로</button></h2>
+        <p class="pr-note hidden" id="prSaveasNote">「PDF로 저장하기」 방식에는 쪽 배치만 적용됨. 범위·개체·머리말·워터마크 등 나머지는 Hancom PDF 프린터 방식에서만 적용됨.</p>
+        <div id="prBody">
+          <label class="field"><span>쪽 배치</span>
+            <select id="prLayout">
+              <option value="single">한 쪽씩 · 원본 1쪽 = PDF 1쪽</option>
+              <option value="doc">문서에 저장된 인쇄 방식 따름</option>
+              <optgroup label="모아 찍기 (한 장에 여러 쪽)">
+                <option value="nup2">2쪽씩 모아 찍기</option>
+                <option value="nup3">3쪽씩 모아 찍기</option>
+                <option value="nup4">4쪽씩 모아 찍기</option>
+                <option value="nup6">6쪽씩 모아 찍기</option>
+                <option value="nup8">8쪽씩 모아 찍기</option>
+                <option value="nup9">9쪽씩 모아 찍기</option>
+                <option value="nup16">16쪽씩 모아 찍기</option>
+                <option value="auto">자동으로 모아 찍기</option>
+              </optgroup>
+              <optgroup label="기타 인쇄 방식">
+                <option value="fit">공급 용지에 맞추어</option>
+                <option value="tile">나눠 찍기 (확대해 여러 장으로)</option>
+                <option value="booklet">소책자 모양으로 찍기</option>
+              </optgroup>
+            </select>
+          </label>
+          <div class="pr-sub hidden" id="prTileBox">
+            <label class="inline">확대 <input type="number" id="prZoom" min="100" max="400" step="10"> %</label>
+            <label class="inline">겹치는 부분 <input type="number" id="prOverlap" min="0" max="50" step="1"> mm</label>
+          </div>
+          <small class="hint" id="prLayoutHint"></small>
+
+          <details class="pr-sec" id="prSecRange">
+            <summary>범위·순서<span class="pr-badge" id="prBadgeRange"></span></summary>
+            <label class="radio compact"><input type="radio" name="prRange" value="all"><span><b>문서 전체</b></span></label>
+            <label class="radio compact"><input type="radio" name="prRange" value="custom"><span><b>일부 쪽만</b></span></label>
+            <div class="pr-sub" id="prRangeBox">
+              <input type="text" id="prRangeText" placeholder="예: 1-3, 5" spellcheck="false">
+              <label class="check sub2"><input type="checkbox" id="prUsePageNum"><span>문서에 매긴 쪽 번호로 입력 (끄면 첫 쪽부터 센 순서)</span></label>
+            </div>
+            <label class="field"><span>홀짝</span>
+              <select id="prEvenOdd"><option value="0">모든 쪽</option><option value="1">홀수 쪽만</option><option value="2">짝수 쪽만</option></select>
+            </label>
+            <label class="check"><input type="checkbox" id="prReverse"><span>역순으로 인쇄 (마지막 쪽부터)</span></label>
+          </details>
+
+          <details class="pr-sec" id="prSecObj">
+            <summary>인쇄할 개체·색<span class="pr-badge" id="prBadgeObj"></span></summary>
+            <div class="pr-grid">
+              <label class="check"><input type="checkbox" data-pr="image"><span>그림</span></label>
+              <label class="check"><input type="checkbox" data-pr="drawObj"><span>그리기 개체</span></label>
+              <label class="check"><input type="checkbox" data-pr="formObj"><span>양식 개체</span></label>
+              <label class="check"><input type="checkbox" data-pr="clickHere"><span>누름틀 안내문</span></label>
+              <label class="check"><input type="checkbox" data-pr="markPen"><span>형광펜</span></label>
+              <label class="check"><input type="checkbox" data-pr="revision"><span>교정 부호</span></label>
+              <label class="check"><input type="checkbox" data-pr="memo"><span>메모</span></label>
+              <label class="check"><input type="checkbox" data-pr="memoContents"><span>메모 내용</span></label>
+              <label class="check"><input type="checkbox" data-pr="barcode"><span>바코드</span></label>
+              <label class="check"><input type="checkbox" data-pr="pronounce"><span>한자·일어 발음</span></label>
+              <label class="check"><input type="checkbox" data-pr="wallPaper"><span>배경 그림</span></label>
+            </div>
+            <label class="field"><span>색</span>
+              <select id="prColor"><option value="0">문서 색 그대로</option><option value="1">회색조</option><option value="2">연한 회색</option></select>
+            </label>
+            <label class="field"><span>편집 용지 표시</span>
+              <select id="prCropMark"><option value="0">안 함</option><option value="1">네 모서리에 표시</option></select>
+            </label>
+            <label class="field"><span>바인더 구멍</span>
+              <select id="prBinder"><option value="0">없음</option><option value="1">2공</option><option value="2">3공</option><option value="3">4공</option><option value="4">다공 (다이어리)</option></select>
+            </label>
+          </details>
+
+          <details class="pr-sec" id="prSecHf">
+            <summary>머리말·꼬리말 자동 인쇄<span class="pr-badge" id="prBadgeHf"></span></summary>
+            <label class="check"><input type="checkbox" id="prHead"><span>머리말 (쪽 위)</span></label>
+            <div class="pr-lcr" id="prHeadBox">
+              <input type="text" data-prt="headL" title="왼쪽" spellcheck="false"><input type="text" data-prt="headC" title="가운데" spellcheck="false"><input type="text" data-prt="headR" title="오른쪽" spellcheck="false">
+            </div>
+            <label class="check"><input type="checkbox" id="prFoot"><span>꼬리말 (쪽 아래)</span></label>
+            <div class="pr-lcr" id="prFootBox">
+              <input type="text" data-prt="footL" title="왼쪽" spellcheck="false"><input type="text" data-prt="footC" title="가운데" spellcheck="false"><input type="text" data-prt="footR" title="오른쪽" spellcheck="false">
+            </div>
+            <small class="hint" id="prHfHint">왼쪽·가운데·오른쪽 칸. 한글의 자동 머리말·꼬리말 코드 사용: ^p 쪽 번호, ^P 전체 쪽수, ^f 원본 파일 이름, ^d 원본 파일 경로, ^t 인쇄한 날짜·시각. 처음 값은 한글 기본값.</small>
+          </details>
+
+          <details class="pr-sec" id="prSecWm">
+            <summary>워터마크<span class="pr-badge" id="prBadgeWm"></span></summary>
+            <select id="prWmType">
+              <option value="keep">문서 설정 그대로</option>
+              <option value="text">글자 워터마크 넣기</option>
+              <option value="image">그림 워터마크 넣기</option>
+            </select>
+            <div class="pr-sub" id="prWmText">
+              <input type="text" id="prWmString" placeholder="예: 대외비, 사본" spellcheck="false">
+              <div class="field"><label for="prWmSize">크기</label>
+                <span class="unit"><input type="number" id="prWmSize" min="25" max="254" step="1"> pt
+                  <label for="prWmColor" class="unit-2">색</label><input type="color" id="prWmColor"></span>
+              </div>
+              <div class="field"><label for="prWmAngle">회전</label>
+                <span class="unit"><input type="number" id="prWmAngle" min="-360" max="360" step="5"> °
+                  <label for="prWmFont" class="unit-2">글꼴</label><input type="text" id="prWmFont" class="w-font" placeholder="기본" spellcheck="false"></span>
+              </div>
+            </div>
+            <div class="pr-sub" id="prWmImage">
+              <div class="outdir flat">
+                <div class="path" id="prWmImagePath">그림을 선택하지 않음</div>
+                <button class="btn btn-small" id="prWmPick">찾아보기</button>
+              </div>
+              <label class="field"><span>효과</span>
+                <select id="prWmEffect"><option value="0">그림 그대로</option><option value="1">회색조</option><option value="2">흑백</option></select>
+              </label>
+              <label class="field"><span>배치</span>
+                <select id="prWmFill">
+                  <option value="6">가운데로</option><option value="5">쪽 크기에 맞추어</option><option value="15">원래 크기에 비례하여</option>
+                  <option value="0">바둑판식으로</option><option value="7">가운데 위로</option><option value="8">가운데 아래로</option>
+                </select>
+              </label>
+              <div class="field"><label for="prWmBright">밝기</label>
+                <span class="unit"><input type="number" id="prWmBright" min="-100" max="100" step="5">
+                  <label for="prWmContrast" class="unit-2">대비</label><input type="number" id="prWmContrast" min="-100" max="100" step="5"></span>
+              </div>
+            </div>
+            <div class="pr-sub" id="prWmCommon">
+              <div class="field"><label for="prWmAlpha">투명도</label>
+                <span class="unit"><input type="number" id="prWmAlpha" min="0" max="100" step="5"> %</span>
+              </div>
+              <label class="field"><span>위치 기준</span>
+                <select id="prWmPos"><option value="0">종이</option><option value="1">쪽</option></select>
+              </label>
+              <label class="check"><input type="checkbox" id="prWmFront"><span>글 앞으로 (끄면 글 뒤로)</span></label>
+              <label class="check"><input type="checkbox" id="prWmWashout"><span>워터마크 효과 (연하게)</span></label>
+              <small class="hint">한글 기본값. 켜면 고른 색·투명도보다 훨씬 연하게(약 ¼ 농도) 찍히고, 끄면 고른 그대로 찍힘.</small>
+            </div>
+          </details>
+        </div>
+      </section>
+
       <section class="card opt" id="pdfCompressCard">
         <h2>PDF 압축</h2>
         <label class="check"><input type="checkbox" id="compress"><span>만든 PDF를 바로 압축</span></label>
